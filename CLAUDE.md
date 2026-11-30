@@ -26,7 +26,7 @@ Primary metric: **macro-F1**, not accuracy. See §6 — neutral is 59.4% of the 
 - [x] **Phase 3** Fine-tune encoders — 27-run Colab grid + FinBERT zero-shot, analyzed in §6
 - [x] **Phase 4** LLM zero/few-shot — Haiku 5.5 (zero/few-shot, effort low/medium) + Opus 5.5 zero-shot, flip-rate tests, analyzed in §6
 - [x] **Phase 5** benchmark aggregation + error analysis — `collection.py` final table, `error_analysis.py` (errors vs annotator agreement, hard core), findings in §6
-- [ ] **Phase 6** gold set / domain shift ← **current position** — guidelines written (`data/gold/GUIDELINES.md`), labeling not started; also decides the Phase 7 teacher (§6) · Phase 7 distillation
+- [ ] **Phase 6** gold set / domain shift ← **current position** — 6.0 labeling guide v2, 6.1 Finnhub key, 6.2 `news.py` done; 6.3a κ self-test **passed** (κ = 0.906, §6); next: 6.3b sample + label 300 headlines. The gold set also picks the Phase 7 teacher (§6) · Phase 7 distillation
 - [ ] Phase 8 daily pipeline + dashboard · Phase 9 signal analysis · Phase 10 README/résumé
 
 ## 3. Layout
@@ -39,7 +39,7 @@ finsent/
 ├── data/
 │   ├── raw/                  # PhraseBank zip + extracted txt (gitignored, re-downloadable)
 │   ├── processed/            # train/val/test.parquet — committed on purpose, see §5
-│   ├── gold/                 # Phase 6: GUIDELINES.md (annotation rules, written before labeling); gold.csv to come
+│   ├── gold/                 # Phase 6: labeling_guide.md (v2, frozen before labeling); calibration_blind.csv (user fills my_label) + calibration_truth.parquet (answers); to_label.csv → labeled.csv to come
 │   ├── silver/               # Phase 7 LLM silver labels (empty)
 │   └── live/                 # Phase 8 daily scrapes (empty)
 ├── notebooks/
@@ -54,13 +54,15 @@ finsent/
 │   ├── zero_shot.py          # Phase 3: inference with an already-trained classifier (FinBERT contamination check)
 │   ├── llm_classify.py       # Phase 4: Claude classification (structured outputs, prompt-versioned cache, runner, flip test)
 │   ├── collection.py         # Phase 5: every preds file → one benchmark table (CI + paired Δ vs reference) → outputs/results_benchmark.csv
-│   └── error_analysis.py     # Phase 5: error rate vs annotator agreement level, hard core → outputs/error_hard_core.csv
+│   ├── error_analysis.py     # Phase 5: error rate vs annotator agreement level, hard core → outputs/error_hard_core.csv
+│   ├── news.py               # Phase 6+: Finnhub company/market news, one request per symbol-day (see §7)
+│   └── calibration.py        # Phase 6.3a: blind 80-sentence AllAgree self-test → Cohen's κ vs official labels
 ├── app/                      # Phase 8 Streamlit (empty)
 ├── outputs/                  # results_*.csv, preds/, runs/ (gitignored)
 └── models/                   # saved weights (gitignored)
 ```
 
-Still to be written: `news.py` (P6), `market.py` + `pipeline.py` (P8), `.github/workflows/daily.yml` (P8).
+Still to be written: `predict.py` (P6.4), `market.py` + `pipeline.py` (P8), `.github/workflows/daily.yml` (P8).
 
 ## 4. Environment and commands
 
@@ -77,6 +79,9 @@ uv run python -m finsent.llm_classify --model claude-opus-5-5           # full t
 uv run python -m finsent.llm_classify --model claude-haiku-5-5 --flip_test 100   # sampling-noise check
 uv run python -m finsent.collection         # final benchmark table, ~1.5 min (1000 bootstrap resamples per CI/Δ; --n_boot 200 for a quick look)
 uv run python -m finsent.error_analysis     # errors by annotator agreement level + the sentences every clean model gets wrong
+uv run python -m finsent.news --symbols AAPL --start 2026-10-01 --end 2026-10-03   # Finnhub smoke test (needs FINNHUB_API_KEY)
+uv run python -m finsent.calibration make   # blind self-test file (refuses to overwrite a started file without --force)
+uv run python -m finsent.calibration score  # after the user fills my_label: κ + bootstrap CI, per-class report, disagreements
 ```
 
 **Claude API**: needs `ANTHROPIC_API_KEY` in `.env` — a Claude Pro subscription does **not** include API credit (separate prepaid billing in the Console). Every LLM result is cached in `outputs/llm_cache.jsonl` keyed by prompt version + model + few_shot + effort + replicate + sentence, so reruns are free and resumable. Phase 4 total spend ≈ $2.5 (Haiku runs ~$0.05 each, Opus run $2.05, flip tests $0.29).
@@ -215,9 +220,22 @@ Paired bootstrap (A − B):
 1. **Errors track human disagreement, monotonically, for every model.** On ambiguous strata the clean models err about as often as one more human annotator would disagree with the majority (rough reference: bins are ranges, 5–8 annotators per sentence). → The residual error there is mostly irreducible under this label set; the only stratum with clear headroom is 100% agreement, where good models are at ~3%.
 2. **Clean-sentence errors are idiosyncratic, ambiguous-sentence errors are shared.** On 100%-agreement sentences no sentence is missed by ≥3 of the 5 clean models (TF-IDF, ModernBERT, DeBERTa, Haiku, Opus; multi-seed models by majority vote). On the rest, the more ambiguous the sentence, the more models miss it together.
 3. **Hard core: 16 sentences (2.2%) wrong for all 5 clean models** — 0 at 100% agreement, 2 at 75%, 7 at 66%, 7 at 50%. In 94% of them all five give the **same** wrong label (models agree with each other, not with the majority). 12/16 are gold positive → predicted neutral — the Haiku threshold mechanism, shared here by every model.
-4. **Manual categories of the 16** (judgment, reviewed with the user): (a) **favorable language without numbers** — 8 (growth project, continued investment, product efficiency, "well-located" apartment); PhraseBank's majority read these as positive, models as no clear price impact; a convention question. (b) **procedural disclosures with a positive label** — 4 (AGM approval, securities lending agreement, board incentive plan, ten-year cooperation); the published instruction (P1–P3 in `data/gold/GUIDELINES.md`) supports neutral, so these are **likely label noise**; Opus called them neutral at confidence 0.88–0.92. (c) **perspective / missing context** — 4 (layoffs with no stated reason, a divestment the company calls strategic, a contract that helps Ericsson inside Elisa's network, a scam using Google's name).
+4. **Manual categories of the 16** (judgment, reviewed with the user): (a) **favorable language without numbers** — 8 (growth project, continued investment, product efficiency, "well-located" apartment); PhraseBank's majority read these as positive, models as no clear price impact; a convention question. (b) **procedural disclosures with a positive label** — 4 (AGM approval, securities lending agreement, board incentive plan, ten-year cooperation); the published instruction (R1–R3 in `data/gold/labeling_guide.md`) supports neutral, so these are **likely label noise**; Opus called them neutral at confidence 0.88–0.92. (c) **perspective / missing context** — 4 (layoffs with no stated reason, a divestment the company calls strategic, a contract that helps Ericsson inside Elisa's network, a scam using Google's name).
 5. **Strongest contamination evidence so far**: on the hard core the clean models score 0% by construction, while FinBERT zero-shot gets **62%** (10/16) right — including **3 of the 4** category-(b) labels that the text does not support. FinBERT-zs also has the lowest error of any model at 50–65% agreement (24.0%), below the rough one-more-annotator reference. Recovering labels the text cannot justify points to memorization.
-6. **Consequence for Phase 6 → `data/gold/GUIDELINES.md`.** Gold labels follow Malo et al.'s published instruction verbatim (keeps the convention fixed, so a score drop measures domain shift, not a convention change), plus operational rules derived from the hard core: A1 subject company's stock; A2 procedural disclosures → neutral; **A3 option (a), chosen by the user**: a concrete favorable development → positive, generic language and the company's own evaluative claims → neutral; A4 layoffs/divestments labeled by the stated reason, else neutral; A5/A6 headline-specific (price moves, mixed signals; revisit after the pilot). Applied to the 16 hard-core sentences, these rules disagree with PhraseBank on 8 (all four category-(b) cases among them).
+6. **Consequence for Phase 6 → `data/gold/labeling_guide.md` (v2).** Gold labels follow Malo et al.'s published instruction (R1–R3) plus the companion-note plan's 8 rules, the key one being the AllAgree-calibrated boundary **direction = a change against a base period, not the presence of a number** (AllAgree sentences with "%": positive 95 / neutral 60 / negative 58, verified). Alignment with PhraseBank is **measured, not imitated**: a blind 80-sentence AllAgree self-test gives a Cohen's κ against the official labels (gate ≥ 0.8). *History:* a first draft (`GUIDELINES.md` v1, rules A1–A6 + worked examples, incl. a user decision on "A3 option (a)") went beyond the plan and was dropped on 2026-11-22. Its one useful by-product, kept for reference only: in PhraseBank **train**, procedural disclosures are 82% neutral (17/17 at 100% agreement), contracts/orders 91% positive (23/24), layoffs 78% negative even without a stated reason — so a rule "layoffs with no reason → neutral" would have contradicted PhraseBank's practice; the κ self-test is the instrument that catches such gaps.
+
+**Phase 6.3a — annotator calibration** (`calibration.py`, 2026-11-30; blind, 80 AllAgree test sentences, `random_state=11`): **Cohen's κ = 0.906 [95% bootstrap CI 0.806, 0.978]**, accuracy 0.950, macro-F1 0.939 → gate ≥ 0.8 passed. Per class recall: negative 1.000 / neutral 0.980 / positive 0.842. The 4 disagreements:
+
+| # | Official | User | Sentence (short) | Reading |
+|---|---|---|---|---|
+| 3 | positive | neutral | restructuring → "more efficient organization… stable profitability" (company quote) | favorable language without numbers — Phase 5 hard-core category (a) |
+| 15 | positive | neutral | Citigroup's GTS "awarded a new mandate" by Pohjola Bank | contract / mandate won = new business (PhraseBank train: contracts 91% positive) |
+| 31 | neutral | positive | profit €0.8m on one divestment, loss €0.4m on another | mixed one-off items — not covered by the guide |
+| 8 | positive | negative | "Diluted EPS rose to EUR 1.05 from EUR 0.64" | a slip (rule 3 gives positive directly); kept as labeled, not corrected |
+
+- 3 of 4 misses are on the **positive ↔ neutral** axis, and 2 of those are **pos → neu** — the same direction as Haiku's threshold bias and the Phase 5 hard core. The user's tendency on 2026 headlines will lean neutral in the same place models do.
+- Every clean model (DeBERTa, Opus, Haiku) gets #3, #8, #15 right; on #31 the LLMs say neutral (correct) and the encoders say negative. A new human annotator's error on AllAgree (5.0%) is about the same as the good models' (3.1–4.3%, Phase 5 table).
+- README / interview line: "Blind self-test against the official PhraseBank labels on 80 held-out AllAgree sentences: κ = 0.91 [0.81, 0.98], so the gold set uses the same label definition; the Phase 6 score drop is domain shift, not a change of standard." With n = 80 the CI is wide — always quote it.
 
 ## 7. Known pitfalls
 
@@ -232,6 +250,8 @@ Paired bootstrap (A − B):
 - **transformers v5 loads weights in the checkpoint's stored dtype** (`dtype="auto"` is the default). `microsoft/deberta-v3-base` is stored in **fp16**, so it loaded as a pure-fp16 model and AdamW updated fp16 weights with no master copy or loss scaling: first logged loss 1217, then NaN, val loss NaN every epoch, every prediction = class 0 (argmax of NaN), macro-F1 0.07. ModernBERT and FinBERT are stored in fp32 and were unaffected. Fixed by `dtype=torch.float32` in `build_model()`. Caught via the all-one-column confusion matrix from `summarize()` and the NaN val curve from `save_state()`. **Before `run_grid.py` re-runs anything, delete broken `outputs/preds/<run>.parquet` files** — it skips any run whose preds already exist.
 - **Claude API changes vs the tutorial** (all fixed in `llm_classify.py`): (1) `temperature` returns a 400 with SDK 2.x (new API version) — sampling can't be controlled, so measure it with `--flip_test`; (2) current models think by default, so `content[0]` may be a thinking block — find the `text` block, check `stop_reason`, and keep `max_tokens` well above the answer length; (3) use structured outputs (`output_config.format` JSON schema with an `enum` label) rather than regex-parsing JSON; (4) never fall back to a default class on failure — neutral is the majority class, so failures would hide as plausible errors; failures are `pred=-1` and score as wrong; (5) the cache key must include the prompt (`PROMPT_VERSION` hash), or editing the prompt silently returns stale answers; (6) `claude-haiku-4-5` from the tutorial is the previous generation and 10× the price of `claude-haiku-5-5`.
 - **Server-side `fallbacks` deliberately left off** for Opus 5.5 benchmark runs: a refused request would be answered by a different model but scored under Opus's name. Refusals show up as parse failures instead (0 so far). Reconsider for the Phase 8 production pipeline.
+- **Finnhub `company-news` silently truncates to the ~250 most recent items per request**: AAPL 2026-10-01→10-25 returned only 246 items, all from 10-19 onward. `news.py` therefore requests one day at a time (~35–40 AAPL headlines/day) and warns if a day hits the cap. The plan's original one-request-per-symbol `fetch_watchlist` would have sampled the gold set from the last week only. A full watchlist × 25 days = 750 requests ≈ 14 min at the free tier's 60/min. The token goes in the `X-Finnhub-Token` header, not the query string, so it never appears in `HTTPError` messages / CI logs.
+- Company-news results include many headlines barely about the symbol (ETF roundups, "Dow futures fall…", personal-finance pieces). Decide at 6.3b whether to sample from all of them (they mostly become neutral under rule 6) or filter first — and state the choice.
 - Remote is `git@github.com:FrankJia2007/finsent.git` (the username's capitalization changed; the old lowercase URL still works but warns on every push).
 
 ## 8. To-do
@@ -251,7 +271,7 @@ Paired bootstrap (A − B):
 
 **Next**
 1. ~~Phase 5~~ done: `collection.py` (final table) and `error_analysis.py` (errors vs agreement, hard core, manual categories) — findings in §6
-2. **Phase 6** ← next: collect 2026 headlines and label them under `data/gold/GUIDELINES.md` (blind to model predictions; pilot ~50 first, then freeze the rules; record `sure`/`unsure`; relabel 50 after a week for intra-annotator agreement). Then run every model on the gold set (domain shift + contamination check for FinBERT and the LLMs) and **choose the Phase 7 teacher** (Haiku vs Opus) by agreement with the gold labels. `news.py` (headline collection) still to be written
+2. **Phase 6** ← next, following the companion note `FinSent Phase 6-7 领域漂移与蒸馏.md` (sections 6.1–6.4): ~~6.0 labeling guide~~ → ~~6.1 Finnhub key~~ → ~~6.2 `news.py`~~ (plan's code + per-day requests, header token, `.env` via `PROJECT_ROOT`) → ~~**6.3a** κ self-test~~ passed, κ = 0.906 (§6; 1 near-duplicate of a guide example excluded from the sample) → **6.3b** Finnhub company news for the watchlist, 2026-10-01 to 10-25, dedupe, sample 300 → `to_label.csv` → user labels → `labeled.csv`, commit and freeze → **6.4** `predict.py` scorer, every model on the gold set; report full / `conf=high` / with and without `market_move`; pick the Phase 7 teacher → one week later: relabel 50 for intra-annotator κ. **Gap the plan does not cover:** the Phase 3 grid did not use `--save_model` and `run_grid` deleted the checkpoints, so ModernBERT and DeBERTa (50agree) must be retrained on Colab with `--save_model` before 6.4; TF-IDF is refit (deterministic); LLMs and FinBERT zero-shot need no training. Phase 7 notes in the plan predate Phase 4 results: use zero-shot (few-shot did not help) and Haiku 5.5 prices (10× below Haiku 4.5).
 3. Optional: a convention-explicit prompt for Haiku, tuned on **val** only, to see if its positive-undercall bias is fixable cheaply
 
 ## 9. Companion notes

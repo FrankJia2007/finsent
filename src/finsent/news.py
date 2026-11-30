@@ -1,0 +1,126 @@
+"""Phase 6：从 Finnhub 抓新闻标题（gold set 抽样、Phase 7 silver、Phase 8 每日流水线共用）。
+
+用法：
+  python -m finsent.news --symbols AAPL --start 2026-10-01 --end 2026-10-03          # 冒烟测试：打印统计
+  python -m finsent.news --start 2026-10-01 --end 2026-10-25 --out <path>.parquet    # 整个 watchlist
+
+⚠️ Finnhub 的 company-news 每次请求最多只返回约 250 条「最新」的新闻，超出部分**静默截断**：
+请求 AAPL 10-01→10-25 只拿到 10-19 之后的 246 条（2026-11-22 实测）。所以 company_news()
+按天切片请求，并在某一天也触顶时报警。
+"""
+import argparse
+import os
+import time
+from datetime import date, timedelta
+
+import pandas as pd
+import requests
+from dotenv import load_dotenv
+
+from finsent.data import PROJECT_ROOT
+
+load_dotenv(PROJECT_ROOT / ".env")          # 读取 FINNHUB_API_KEY（不依赖当前工作目录）
+BASE_URL = "https://finnhub.io/api/v1"
+PAGE_CAP = 240          # 单次返回 ≥ 这个数 → 很可能被截断了
+CALL_INTERVAL = 1.1     # 免费档约 60 次/分钟，主动限速
+
+# 起步用的观察列表：一些大市值股票，之后可以自己扩展
+WATCHLIST = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "JPM", "V",
+             "UNH", "XOM", "JNJ", "WMT", "MA", "PG", "HD", "COST", "NFLX", "AMD",
+             "BAC", "KO", "PEP", "CRM", "ORCL", "INTC", "DIS", "BA", "NKE", "PFE")
+COLUMNS = ["id", "published_utc", "symbol", "headline", "source", "url"]
+
+
+def _get(path: str, **params):
+    """带重试的 GET：429（限速）、5xx 和网络错误都指数退避后重试。"""
+    key = os.environ.get("FINNHUB_API_KEY")
+    if not key:
+        raise SystemExit(f"FINNHUB_API_KEY is missing — add it to {PROJECT_ROOT / '.env'}")
+    # token 放在 header 而不是 query string：否则 raise_for_status() 的报错信息里会带着完整 URL
+    # （含 key），进到日志 / GitHub Actions 输出里
+    headers = {"X-Finnhub-Token": key}
+    for attempt in range(5):
+        try:
+            r = requests.get(f"{BASE_URL}{path}", params=params, headers=headers, timeout=30)
+        except (requests.ConnectionError, requests.Timeout):
+            time.sleep(2 ** attempt * 2)
+            continue
+        if r.status_code == 429 or r.status_code >= 500:
+            time.sleep(2 ** attempt * 2)      # 2+4+8+16+32 ≈ 1 分钟，足够等过一个限速窗口
+            continue
+        r.raise_for_status()
+        return r.json()
+    raise RuntimeError(f"Finnhub request failed 5 times: {path} {params}")
+
+
+def _normalize(items: list, symbol=None) -> pd.DataFrame:
+    df = pd.DataFrame(items)
+    if df.empty:
+        return pd.DataFrame(columns=COLUMNS)  # 列齐全，下游 concat / 取列不会出错
+    df["published_utc"] = pd.to_datetime(df["datetime"], unit="s", utc=True)
+    df["headline"] = df["headline"].astype(str).str.strip()
+    df["symbol"] = symbol
+    df = df[df["headline"] != ""]
+    return df[COLUMNS].reset_index(drop=True)
+
+
+def market_news(category: str = "general") -> pd.DataFrame:
+    """最新的大盘新闻（不带具体股票）。"""
+    return _normalize(_get("/news", category=category), symbol=None)
+
+
+def _days(start: str, end: str):
+    d, last = date.fromisoformat(start), date.fromisoformat(end)
+    while d <= last:
+        yield d.isoformat()
+        d += timedelta(days=1)
+
+
+def company_news(symbol: str, start: str, end: str) -> pd.DataFrame:
+    """某只股票在 [start, end]（含两端，YYYY-MM-DD）内的新闻。按天请求，绕开约 250 条的截断。"""
+    frames = []
+    for i, day in enumerate(_days(start, end)):
+        if i:
+            time.sleep(CALL_INTERVAL)
+        df = _normalize(_get("/company-news", symbol=symbol, **{"from": day, "to": day}), symbol=symbol)
+        if len(df) >= PAGE_CAP:
+            print(f"[warn] {symbol} {day}: {len(df)} items — likely truncated by Finnhub's per-request cap")
+        frames.append(df)
+    out = pd.concat(frames, ignore_index=True)
+    return out.drop_duplicates("id").sort_values("published_utc").reset_index(drop=True)
+
+
+def fetch_watchlist(start: str, end: str, symbols=WATCHLIST) -> pd.DataFrame:
+    """整个 watchlist 的新闻。同一篇文章挂在多个 symbol 下时每个 symbol 各保留一行
+    （视角不同，标签可能不同）；按标题去重留给抽样那一步决定。"""
+    frames = []
+    for k, sym in enumerate(symbols, 1):
+        df = company_news(sym, start, end)
+        print(f"[{k}/{len(symbols)}] {sym}: {len(df)} headlines")
+        frames.append(df)
+        time.sleep(CALL_INTERVAL)
+    return pd.concat(frames, ignore_index=True)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--start", required=True, help="YYYY-MM-DD")
+    p.add_argument("--end", required=True, help="YYYY-MM-DD (inclusive)")
+    p.add_argument("--symbols", nargs="+", default=list(WATCHLIST))
+    p.add_argument("--out", help="write the raw pull to this parquet path")
+    args = p.parse_args()
+
+    n_calls = len(args.symbols) * len(list(_days(args.start, args.end)))
+    print(f"{n_calls} requests, ~{n_calls * CALL_INTERVAL / 60:.0f} min")
+    df = fetch_watchlist(args.start, args.end, args.symbols)
+    print(f"\n{len(df)} rows, {df['headline'].nunique()} unique headlines, "
+          f"{df['published_utc'].min()} → {df['published_utc'].max()}")
+    print("per day:", df["published_utc"].dt.date.value_counts().sort_index().to_dict())
+    print("sources:", df["source"].value_counts().head(8).to_dict())
+    if args.out:
+        df.to_parquet(args.out, index=False)
+        print(f"Saved {args.out}")
+
+
+if __name__ == "__main__":
+    main()
