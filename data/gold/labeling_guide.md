@@ -1,6 +1,6 @@
 # FinSent Gold Set — Labeling Guide
 
-**Version 2.0** · frozen before labeling starts. If a rule must change during labeling, bump the version,
+**Version 2.1** · frozen before labeling starts. If a rule must change during labeling, bump the version,
 log the change in Section 8, and record the version used on every labeled row (`note` column is not the
 place — keep the version in this file's history and in the commit message).
 
@@ -76,6 +76,10 @@ analysis). Models struggle there because the task is hardest there.
 **Main question:** using only what the headline explicitly says, from the view of an investor holding
 **the headline's `symbol`**, is this news good, bad, or of no clear influence for that stock's price?
 
+*The headline may not mention the symbol at all* — Finnhub tags market wraps, sector roundups and news
+about other companies to a symbol. Label them from that symbol's view like any other headline: if no effect
+on the symbol is stated, rule 6 gives **neutral**.
+
 1. **Headline only.** Do not open the article, look up the company, or use later price moves. *(R1)*
 2. **Price influence, not tone.** *(R2)*
 3. **Direction comes from a change against a base period, not from the presence of a number.** Stakes,
@@ -149,16 +153,41 @@ already been seen. One was removed: a near-duplicate of the Cohen & Steers examp
 | `data/gold/to_label.csv` | sampled headlines with empty `label`, `note`, `conf` |
 | `data/gold/labeled.csv` | the finished gold set, frozen after commit |
 
-`to_label.csv` / `labeled.csv` columns: `headline`, `symbol`, `source`, `published_utc`, `label`
+`to_label.csv` / `labeled.csv` columns: `gold_id`, `headline`, `symbol`, `source`, `published_utc`, `label`
 (`negative` / `neutral` / `positive`), `note` (reason for hard cases; `market_move` for rule 7), `conf`
-(`high` / `low`).
+(`high` / `low` — fill on every row). Workflow: copy `to_label.csv` to `labeled.csv` once and label
+`labeled.csv`; `to_label.csv` stays as the untouched sample. `python -m finsent.gold check` validates the
+file and shows progress only — the label distribution appears once every row is done.
 
-Sampling: Finnhub company news for the watchlist over **2026-10-01 to 2026-10-25**, deduplicated by
-headline, 300 sampled with `random_state=42`. The Phase 7 silver pool comes from July–September, so the
-two periods do not overlap.
+**Sampling** (`python -m finsent.gold fetch` then `sample`):
+- Pool: Finnhub company news for the 30-symbol watchlist, **2026-10-01 to 2026-10-25**, one request per
+  symbol-day (`pool_2026-10.parquet`, frozen). The Phase 7 silver pool comes from July–September, so the two
+  periods do not overlap.
+- Dedupe: a headline tagged to several symbols is kept once, preferring a symbol the headline names.
+- **Stratified, not filtered.** Finnhub tags many headlines to a symbol they never mention (market wraps,
+  roundups, other companies — ~70% in a 6-symbol probe). A deterministic rule
+  (`news.mentions_symbol`: ticker or company name in the headline) splits the pool into **on-topic**
+  (200 sampled) and **off-topic** (100 sampled); within each stratum a symbol contributes at most
+  2× its fair share, so high-volume symbols (NVDA) do not dominate. `random_state=42`.
+- `sample_meta.parquet` keeps each row's stratum and sampling weight (pool count / sampled count in its
+  stratum × symbol cell).
+- Reporting (Phase 6.4): **on-topic** is the primary score (domain shift, teacher choice); **off-topic**
+  shows how models behave on headlines not about the symbol (Phase 8 design: filter, or give the model the
+  symbol); the **weighted** score estimates performance on the pipeline's real input. Each also with and
+  without `market_move` rows and for `conf=high`.
+
+**The model never sees the symbol.** Every model scores the headline text alone, while the gold label is
+from the symbol's view. On off-topic rows this mismatch is part of what is measured — which is why they
+are a separate stratum and never mixed silently into the primary score.
 
 ## 8. Version log
 
+- **v2.1** (2026-11-30, before any 2026 headline was labeled) — Section 7: stratified sampling
+  (on-topic 200 / off-topic 100, per-symbol cap, sampling weights) instead of a plain random 300, after a
+  Finnhub probe showed ~70% of tagged headlines do not mention the symbol and one symbol (NVDA) produced
+  63% of the volume; `gold_id` and the `labeled.csv` workflow. Section 4: note on headlines that do not
+  mention the symbol (a clarification of rules 1 and 6, no rule changed). Self-test result (Section 5):
+  κ = 0.906 [0.806, 0.978] on 80 sentences.
 - **v2.0** (2026-11-22) — this file. Follows the plan in the companion note (Phase 6, sections 6.3.2–6.3.6).
   Replaces an earlier draft (`GUIDELINES.md`, v1.0) that added rules A1–A6 and worked examples beyond
   the plan; dropped in favor of the published rule plus κ calibration.

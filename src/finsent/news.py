@@ -10,6 +10,7 @@
 """
 import argparse
 import os
+import re
 import time
 from datetime import date, timedelta
 
@@ -29,6 +30,37 @@ WATCHLIST = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "J
              "UNH", "XOM", "JNJ", "WMT", "MA", "PG", "HD", "COST", "NFLX", "AMD",
              "BAC", "KO", "PEP", "CRM", "ORCL", "INTC", "DIS", "BA", "NKE", "PFE")
 COLUMNS = ["id", "published_utc", "symbol", "headline", "source", "url"]
+
+# 公司名 / 常见别名（小写，按词边界、不区分大小写匹配）。故意不收容易误伤的词：
+# "Chase"（动词 chase）、"Musk"（SpaceX、xAI 的新闻也会提到他）。
+SYMBOL_NAMES = {
+    "AAPL": ["apple", "iphone", "tim cook"], "MSFT": ["microsoft", "azure"],
+    "NVDA": ["nvidia", "jensen huang"], "AMZN": ["amazon", "aws", "andy jassy"],
+    "GOOGL": ["alphabet", "google", "youtube"],
+    "META": ["meta", "meta platforms", "facebook", "instagram", "whatsapp", "zuckerberg"],
+    "TSLA": ["tesla"], "AVGO": ["broadcom"], "JPM": ["jpmorgan", "jp morgan", "j.p. morgan", "dimon"],
+    "V": ["visa"], "UNH": ["unitedhealth", "optum"], "XOM": ["exxon", "exxonmobil"],
+    "JNJ": ["johnson & johnson", "j&j"], "WMT": ["walmart"], "MA": ["mastercard"],
+    "PG": ["procter", "p&g"], "HD": ["home depot"], "COST": ["costco"], "NFLX": ["netflix"],
+    "AMD": ["advanced micro devices"], "BAC": ["bank of america", "bofa"],
+    "KO": ["coca-cola", "coca cola", "coke"], "PEP": ["pepsico", "pepsi"], "CRM": ["salesforce"],
+    "ORCL": ["oracle"], "INTC": ["intel"], "DIS": ["disney", "espn"], "BA": ["boeing"],
+    "NKE": ["nike"], "PFE": ["pfizer"],
+}
+
+
+def mentions_symbol(headline: str, symbol: str) -> bool:
+    """标题里是否明确提到了这只股票（ticker 或公司名）。确定性规则，Phase 6/7/8 共用同一个定义。
+
+    ticker 区分大小写：≥3 个字母的可以裸出现（"NVDA"、"AMD"）；1–2 个字母的（V、MA、KO、BA、HD、PG）
+    只认 "(V)"、"$V"、":V" 这种写法，否则 "HD video"、"BA degree" 之类会误判。
+    """
+    t = re.escape(symbol)
+    ticker = rf"(?:[(\$:]\s?{t}\b)" if len(symbol) <= 2 else rf"(?<![A-Za-z]){t}(?![A-Za-z])"
+    if re.search(ticker, headline):
+        return True
+    names = SYMBOL_NAMES.get(symbol, [])
+    return any(re.search(rf"(?<![a-z]){re.escape(n)}(?![a-z-])", headline.lower()) for n in names)
 
 
 def _get(path: str, **params):
