@@ -17,7 +17,7 @@ import math
 import numpy as np
 import pandas as pd
 
-from finsent.data import GOLD_DIR
+from finsent.data import GOLD_DIR, GOLD_N
 from finsent.news import WATCHLIST, fetch_watchlist, is_market_move, mentions_symbol
 
 START, END = "2026-10-01", "2026-10-25"      # silver 池用 7–9 月，两段时间不重叠
@@ -29,7 +29,7 @@ N_ON, N_OFF, SEED = 200, 100, 42
 # gold set = 抽样结果里 gold_id ≤ N_GOLD 的行（2026-12-01 决定从 300 减到 200，标注工作量）。
 # to_label.csv 在抽样时已随机打乱，所以前 200 行本身就是一个随机子集；按 id 截断而不是按内容挑，
 # 也不重新抽样 → 不会有「看过标题再决定要哪些」的选择偏差。gold_id 201–300 不标、不用。
-N_GOLD = 200
+N_GOLD = GOLD_N        # 定义在 data.py（Colab 上的打分代码也要用）
 CAP_FACTOR = 2           # 每个 symbol 在一层内最多抽 2 × 平均份额
 LABELS = ["negative", "neutral", "positive"]
 ALIASES = {"neg": "negative", "neu": "neutral", "pos": "positive"}

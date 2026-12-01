@@ -7,6 +7,7 @@ FinBERT 在 PhraseBank 上 fine-tune 过（作者自己的切分），如果它�
 用法：
   python -m finsent.zero_shot                         # 默认 ProsusAI/finbert
   python -m finsent.zero_shot --model <hf_id> --split test
+  python -m finsent.zero_shot --split gold            # Phase 6.4 → outputs/preds_gold/finbert_zeroshot_s0.parquet
 
 输出和 train_encoder.py 同格式：outputs/preds/<model>_zeroshot_s0.parquet，Phase 5 汇总可直接读。
 """
@@ -17,7 +18,8 @@ import pandas as pd
 import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from finsent.data import ID2LABEL, LABEL2ID, OUTPUTS_DIR, PROCESSED_DIR
+from finsent.data import (ID2LABEL, LABEL2ID, OUTPUTS_DIR, PROCESSED_DIR, load_gold_headlines,
+                          save_gold_preds)
 from finsent.evaluate import summarize
 
 
@@ -47,7 +49,7 @@ def predict_probs(model, tokenizer, sentences, batch_size=64, max_length=64, dev
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--model", default="ProsusAI/finbert")
-    p.add_argument("--split", default="test", choices=["train", "val", "test"])
+    p.add_argument("--split", default="test", choices=["train", "val", "test", "gold"])
     p.add_argument("--max_length", type=int, default=64)   # 和 fine-tune 时保持一致
     args = p.parse_args()
 
@@ -59,11 +61,17 @@ def main():
     print(f"[info] {args.model} id2label={model.config.id2label} → column order {perm} "
           f"= {[ID2LABEL[i] for i in range(3)]}")
 
+    run_name = f"{args.model.split('/')[-1]}_zeroshot_s0"
+    if args.split == "gold":   # 只有标题、没有标签：写预测，评分交给 gold_eval.py
+        heads = load_gold_headlines()["headline"].tolist()
+        probs = predict_probs(model, tokenizer, heads, max_length=args.max_length, device=device)[:, perm]
+        save_gold_preds(run_name, probs.argmax(-1), probs=probs)
+        return
+
     df = pd.read_parquet(PROCESSED_DIR / f"{args.split}.parquet")
     probs = predict_probs(model, tokenizer, df["sentence"].tolist(),
                           max_length=args.max_length, device=device)[:, perm]
 
-    run_name = f"{args.model.split('/')[-1]}_zeroshot_s0"
     out = df[["sentence", "label", "all_agree"]].copy()
     out["pred"] = probs.argmax(-1)
     out[["p_neg", "p_neu", "p_pos"]] = probs

@@ -10,15 +10,16 @@ LABELS = [0, 1, 2]
 NAMES = [ID2LABEL[i] for i in LABELS]
 
 
-def macro_f1(y_true, y_pred) -> float:
-    return f1_score(y_true, y_pred, average="macro", labels=LABELS)
+def macro_f1(y_true, y_pred, sample_weight=None) -> float:
+    return f1_score(y_true, y_pred, average="macro", labels=LABELS, sample_weight=sample_weight)
 
 
-def bootstrap_ci(y_true, y_pred, metric=macro_f1, n_boot=1000, seed=0):
+def bootstrap_ci(y_true, y_pred, metric=macro_f1, n_boot=1000, seed=0, weights=None):
     """有放回地重采样测试集，返回指标的 95% 置信区间 (low, high)。
 
     y_pred 可以是一个预测数组，也可以是多个 seed 的预测数组列表：每次重采样对各 seed 的 metric
     取平均 → 得到「seed 平均分」的 CI（和 paired_bootstrap 的多 seed 处理方式一致）。
+    weights（可选）：每行的抽样权重，随行一起被重采样，传给 metric 的 sample_weight（Phase 6 加权分数）。
     """
     rng = np.random.default_rng(seed)
     y_true = np.asarray(y_true)
@@ -27,7 +28,8 @@ def bootstrap_ci(y_true, y_pred, metric=macro_f1, n_boot=1000, seed=0):
     scores = []
     for _ in range(n_boot):
         idx = rng.integers(0, n, n)          # 抽 n 个下标，可重复
-        scores.append(np.mean([metric(y_true[idx], p[idx]) for p in preds]))
+        kw = {} if weights is None else {"sample_weight": np.asarray(weights)[idx]}
+        scores.append(np.mean([metric(y_true[idx], p[idx], **kw) for p in preds]))
     return tuple(np.percentile(scores, [2.5, 97.5]))
 
 

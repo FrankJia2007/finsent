@@ -26,7 +26,7 @@ Primary metric: **macro-F1**, not accuracy. See §6 — neutral is 59.4% of the 
 - [x] **Phase 3** Fine-tune encoders — 27-run Colab grid + FinBERT zero-shot, analyzed in §6
 - [x] **Phase 4** LLM zero/few-shot — Haiku 5.5 (zero/few-shot, effort low/medium) + Opus 5.5 zero-shot, flip-rate tests, analyzed in §6
 - [x] **Phase 5** benchmark aggregation + error analysis — `collection.py` final table, `error_analysis.py` (errors vs annotator agreement, hard core), findings in §6
-- [ ] **Phase 6** gold set / domain shift ← **current position** — 6.0 labeling guide v2, 6.1 Finnhub key, 6.2 `news.py` done; 6.3a κ self-test **passed** (κ = 0.906, §6); 6.3b stratified sample via `gold.py` (§6); gold set = `gold_id` 1–200 **labeled (200/200)**, not yet committed; next: commit/freeze → 6.4. The gold set also picks the Phase 7 teacher (§6) · Phase 7 distillation
+- [ ] **Phase 6** gold set / domain shift ← **current position** — 6.0 labeling guide v2, 6.1 Finnhub key, 6.2 `news.py` done; 6.3a κ self-test **passed** (κ = 0.906, §6); 6.3b stratified sample via `gold.py` (§6); gold set = `gold_id` 1–200 labeled and frozen (`3274c66`); **6.4 in progress**: baselines + FinBERT-zs + Haiku + Opus scored (preliminary, §6), encoders pending on Colab (`notebooks/03_colab_gold.ipynb`). The gold set also picks the Phase 7 teacher (§6) · Phase 7 distillation
 - [ ] Phase 8 daily pipeline + dashboard · Phase 9 signal analysis · Phase 10 README/résumé
 
 ## 3. Layout
@@ -44,7 +44,8 @@ finsent/
 │   └── live/                 # Phase 8 daily scrapes (empty)
 ├── notebooks/
 │   ├── 01_eda.ipynb          # Phase 1 EDA
-│   └── 02_colab_grid.ipynb   # Phase 3 grid on Colab: clone → install → Drive-linked outputs → run_grid → sanity check → zip
+│   ├── 02_colab_grid.ipynb   # Phase 3 grid on Colab: clone → install → Drive-linked outputs → run_grid → sanity check → zip
+│   └── 03_colab_gold.ipynb   # Phase 6.4: retrain ModernBERT/DeBERTa/FinBERT × s1–3 on 50agree with --gold → preds_gold/ + preds_rerun/ (never overwrites preds/)
 ├── src/finsent/
 │   ├── data.py               # path constants + download/parse/split PhraseBank
 │   ├── evaluate.py           # macro_f1 / bootstrap_ci / paired_bootstrap / summarize — shared by every model
@@ -57,13 +58,14 @@ finsent/
 │   ├── error_analysis.py     # Phase 5: error rate vs annotator agreement level, hard core → outputs/error_hard_core.csv
 │   ├── news.py               # Phase 6+: Finnhub company/market news, one request per symbol-day (see §7); mentions_symbol() + is_market_move() shared by P6/7/8/9
 │   ├── calibration.py        # Phase 6.3a: blind 80-sentence AllAgree self-test → Cohen's κ vs official labels
-│   └── gold.py               # Phase 6.3b: fetch pool → stratified sample → check labels (read_labels() for 6.4)
+│   ├── gold.py               # Phase 6.3b: fetch pool → stratified sample → check labels (read_labels() for 6.4)
+│   └── gold_eval.py          # Phase 6.4: the only reader of gold labels — on-topic / −market_move / conf=high / off-topic / weighted, drop vs PhraseBank, paired Δ → outputs/results_gold.csv
 ├── app/                      # Phase 8 Streamlit (empty)
 ├── outputs/                  # results_*.csv, preds/, runs/ (gitignored)
 └── models/                   # saved weights (gitignored)
 ```
 
-Still to be written: `predict.py` (P6.4), `market.py` + `pipeline.py` (P8), `.github/workflows/daily.yml` (P8).
+Still to be written: `predict.py` (P7/P8 student scorer — Phase 6 scores in-process instead, see §6), `market.py` + `pipeline.py` (P8), `.github/workflows/daily.yml` (P8).
 
 ## 4. Environment and commands
 
@@ -85,6 +87,10 @@ uv run python -m finsent.calibration make   # blind self-test file (refuses to o
 uv run python -m finsent.calibration score  # after the user fills my_label: κ + bootstrap CI, per-class report, disagreements
 uv run python -m finsent.gold fetch         # watchlist × 2026-10-01..25 → data/gold/pool_2026-10.parquet (~14 min; refuses to overwrite)
 uv run python -m finsent.gold sample        # stratified 200 on-topic + 100 off-topic → to_label.csv + sample_meta.parquet
+uv run python -m finsent.zero_shot --split gold            # FinBERT zero-shot on gold → outputs/preds_gold/
+uv run python -m finsent.llm_classify --gold [--model claude-opus-5-5]   # same Phase 4 prompt/cache; Opus ≈ $0.56 per 200
+uv run python -m finsent.baselines          # also writes gold preds for majority / tfidf-lr (50agree)
+uv run python -m finsent.gold_eval          # gold report card (reference DeBERTa, falls back to Opus)
 uv run python -m finsent.gold check         # validate labeled.csv (gold_id ≤ 200; accepts neg/neu/pos, h/l); progress only until complete, then label × stratum + market_move tables
 ```
 
@@ -247,6 +253,13 @@ Paired bootstrap (A − B):
 - **Labeled 2026-12-01 — label distribution**: on-topic 14 neg / 93 neu / 27 pos (134); off-topic 7 / 52 / 7 (66); total 10.5% / 72.5% / 17.0% vs PhraseBank 12.5% / 59.4% / 28.1% — 2026 headlines are more neutral (opinion/clickbait-heavy). Only 14 on-topic negatives → negative-class F1 will be noisy; always quote CIs and per-class recall. `conf=low` 32 rows (12 neutral, 10 pos, 10 neg — rule 8 not followed literally, no notes; kept as written, `conf=high` subset excludes them).
 - **`market_move` = `news.is_market_move()` ∪ manual note** (user chose the deterministic rule over hand-flagging, 2026-12-01; only 1 row had been hand-flagged). 19 rows: 18 rule + 1 manual ("Walmart Stock Moves Higher" — the rule misses "moves higher"), 14 on-topic / 5 off-topic. Coarse on purpose (any security or the market; also catches moves with a stated cause); frozen before scoring any model, never tune it on results. Phase 8/9 reuse the same function to drop return-echo headlines.
 - Flag audit (all 100 off-topic + 40 on-topic rows read): no false positives seen; one clear miss ("Musk: People Are 'Buying FSD With a Car Attached'" under TSLA — product/CEO, no company name). Several off-topic rows refer to the company only implicitly ("Three Soda Giants Pay Dividends" under PEP, a Buffett-1988 story under KO) — correctly off-topic under R1 (explicit information only).
+
+**Phase 6.4 — scoring design.** Every scorer reads only `data.load_gold_headlines()` (headlines, no labels); `gold_eval.py` is the only reader of `labeled.csv`. Gold preds go to `outputs/preds_gold/<run>.parquet` (`data.save_gold_preds`). Encoders are retrained on Colab with `train_encoder --gold` (same Phase 3 config, 50agree, seeds 1–3, incl. FinBERT-ft — on gold it is finally uncontaminated); their test preds go to `outputs/preds_rerun/`, **never `outputs/preds/`**, so Phase 3–5 numbers stay fixed, and the "drop" uses the same retrained model's PhraseBank score. No `--save_model` (Phase 6 needs predictions only; the plan's `predict.py` is deferred to the Phase 7 student). `evaluate.bootstrap_ci` / `macro_f1` gained an optional `weights` / `sample_weight` for the weighted score.
+
+**Phase 6.4 — preliminary results (2026-12-01; encoders not yet in).** On-topic macro-F1 [95% CI] (PhraseBank test=50agree → drop): Haiku **0.610** [.512, .696] (0.844 → −0.23), Opus 0.545 [.452, .630] (0.865 → −0.32), FinBERT-zs 0.529 [.437, .623] (0.881 → −0.35), TF-IDF 0.441 [.352, .532] (0.750 → −0.31), majority 0.273. Haiku − Opus = +0.065 (n.s.). Removing `market_move` rows or keeping only `conf=high` changes little (≤ 0.03) → the drop is not driven by price-move headlines or by the annotator's uncertain rows.
+- **The error direction reverses vs PhraseBank.** There, models under-called positive (Haiku pos→neu). Here they **over-call sentiment on headlines the annotator labeled neutral**: neutral recall Opus 0.44 / Haiku 0.61 / FinBERT 0.63; Opus predicts positive for 42% of on-topic headlines vs 20% gold. Negatives and positives themselves are mostly recognized (Opus pos recall 0.89). The ranking flips too: on PhraseBank Opus > Haiku; here Haiku's conservatism matches the gold convention better.
+- **Not an opinion/clickbait effect** (mechanical genre split by "?" / buy-could-should-style words): gold-neutral → predicted sentiment is as high or higher on plain news statements (Opus 60%, Haiku 44%) as on opinion/question headlines (50% / 31%).
+- **Open interpretive question — domain shift vs annotator threshold.** The κ self-test showed the annotator leans neutral exactly here (missed "awarded a new mandate" → positive), and PhraseBank's own practice labels contracts/deals positive (91%). 2026 headlines contain far more number-free deal/product/strategy news than PhraseBank AllAgree, where the self-test could not probe that boundary. So part of the "drop" may be a stricter neutral threshold, not model failure. To separate: (1) error analysis — the user categorizes the gold-neutral → predicted-sentiment headlines (categorize, never relabel; no LLM review of labels); (2) intra-annotator κ in a week; (3) ideally a second annotator on ~100 headlines. Until then, report the drop as "domain shift + possible convention gap", not pure domain shift.
 
 ## 7. Known pitfalls
 

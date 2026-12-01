@@ -5,7 +5,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 
-from finsent.data import OUTPUTS_DIR, PROCESSED_DIR
+from finsent.data import OUTPUTS_DIR, PROCESSED_DIR, load_gold_headlines, save_gold_preds
 from finsent.evaluate import summarize
 
 # 用 data.py 的绝对路径常量，从任何目录运行都正确
@@ -38,6 +38,10 @@ for train_subset in ["allagree", "50agree"]:
         out["model"], out["seed"] = run.rsplit("_s", 1)[0], 0
         (OUTPUTS_DIR / "preds").mkdir(parents=True, exist_ok=True)
         out.to_parquet(OUTPUTS_DIR / "preds" / f"{run}.parquet", index=False)
+        if train_subset == "50agree":   # Phase 6.4：和 encoder 一样只用 50agree 训练的版本给 gold 打分
+            heads = load_gold_headlines()["headline"]
+            probs = model.predict_proba(heads) if hasattr(model, "predict_proba") else None
+            save_gold_preds(run, model.predict(heads), probs=probs)
 
         # 每个模型在两个测试集上都评估：简单的 AllAgree 子集 + 完整的 50Agree
         for test_subset, te in [("allagree", test[test.all_agree]), ("50agree", test)]:

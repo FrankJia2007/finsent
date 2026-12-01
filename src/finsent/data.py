@@ -77,5 +77,34 @@ def make_splits(seed: int = 42) -> None:
         print(f"{split_name}: {len(df)} rows, all_agree={df['all_agree'].sum()}")
 
 
+GOLD_N = 200                                          # gold set = gold_id 1..200（labeling_guide.md §7）
+GOLD_PREDS_DIR = OUTPUTS_DIR / "preds_gold"           # Phase 6.4：所有模型在 gold set 上的预测
+
+
+def load_gold_headlines() -> pd.DataFrame:
+    """gold set 的标题（gold_id, headline），**不含标签**。
+
+    所有模型打分只读这个：打分代码永远不碰 labeled.csv，评分只在 gold_eval.py 里做。
+    放在 data.py 而不是 gold.py：Colab 上训练脚本要用它，而 gold.py 依赖 requests / dotenv。
+    """
+    df = pd.read_csv(GOLD_DIR / "to_label.csv", encoding="utf-8-sig", dtype={"gold_id": int})
+    return df.loc[df["gold_id"] <= GOLD_N, ["gold_id", "headline"]].reset_index(drop=True)
+
+
+def save_gold_preds(run: str, pred, probs=None, confidence=None) -> Path:
+    """写 outputs/preds_gold/<run>.parquet：gold_id 顺序与 load_gold_headlines() 一致。"""
+    g = load_gold_headlines()
+    out = g.assign(pred=list(pred))
+    out[["p_neg", "p_neu", "p_pos"]] = probs if probs is not None else float("nan")
+    if confidence is not None:
+        out["confidence"] = list(confidence)
+    out["model"], out["seed"] = run.rsplit("_s", 1)[0], int(run.rsplit("_s", 1)[1])
+    GOLD_PREDS_DIR.mkdir(parents=True, exist_ok=True)
+    path = GOLD_PREDS_DIR / f"{run}.parquet"
+    out.to_parquet(path, index=False)
+    print(f"Saved gold predictions to {path}")
+    return path
+
+
 if __name__ == "__main__":
     make_splits()

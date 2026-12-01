@@ -21,7 +21,8 @@ from transformers import (AutoConfig, AutoModelForSequenceClassification,
                           AutoTokenizer, DataCollatorWithPadding, Trainer,
                           TrainingArguments, set_seed)
 
-from finsent.data import ID2LABEL, LABEL2ID, MODELS_DIR, OUTPUTS_DIR, PROCESSED_DIR
+from finsent.data import (ID2LABEL, LABEL2ID, MODELS_DIR, OUTPUTS_DIR, PROCESSED_DIR,
+                          load_gold_headlines, save_gold_preds)
 from finsent.evaluate import summarize
 
 
@@ -88,6 +89,10 @@ def main():
     # attention 是 O(n²)，用 128 等于算力翻四倍去捞不到 1% 的尾部样本
     p.add_argument("--max_length", type=int, default=64)
     p.add_argument("--save_model", action="store_true")
+    # Phase 6.4：训练完顺手给 gold set 打分 → outputs/preds_gold/<run>.parquet。
+    # 同时把 test 预测写到 outputs/preds_rerun/，**不覆盖** Phase 3 的 outputs/preds/（GPU 重训结果不会逐位相同，
+    # 覆盖会悄悄改掉 Phase 3–5 的数字），并打印和原 run 的对比作为复现检查。
+    p.add_argument("--gold", action="store_true", help="also score the Phase 6 gold headlines")
     args = p.parse_args()
 
     set_seed(args.seed)   # 固定 Python / numpy / torch 的随机种子
@@ -179,11 +184,26 @@ def main():
     out["pred"] = probs.argmax(-1)
     out[["p_neg", "p_neu", "p_pos"]] = probs
     out["model"], out["seed"] = run_name.rsplit("_s", 1)[0], args.seed
-    preds_dir = OUTPUTS_DIR / "preds"
+    preds_dir = OUTPUTS_DIR / ("preds_rerun" if args.gold else "preds")
     preds_dir.mkdir(parents=True, exist_ok=True)
     out_path = preds_dir / f"{run_name}.parquet"
     out.to_parquet(out_path, index=False)
     print(f"Saved predictions to {out_path}")
+
+    if args.gold:
+        orig = OUTPUTS_DIR / "preds" / f"{run_name}.parquet"
+        if orig.exists():
+            o = pd.read_parquet(orig)
+            print(f"[rerun check] test=50agree macro-F1 original {f1_score(o['label'], o['pred'], average='macro'):.3f}"
+                  f" → rerun {f1_score(out['label'], out['pred'], average='macro'):.3f}; "
+                  f"same prediction on {(o['pred'].values == out['pred'].values).mean():.1%} of sentences")
+        gold = load_gold_headlines()
+        ds_gold = Dataset.from_pandas(gold[["headline"]].rename(columns={"headline": "sentence"})).map(
+            tokenize, batched=True)
+        g_logits = trainer.predict(ds_gold).predictions
+        g_logits = g_logits[0] if isinstance(g_logits, tuple) else g_logits
+        g_probs = torch.softmax(torch.tensor(g_logits), dim=-1).numpy()
+        save_gold_preds(run_name, g_probs.argmax(-1), probs=g_probs)
 
     # ---- 5. 用统一的 summarize() 在两个测试集上报分（和 Phase 2 同一把尺子）----
     # 这里只打印，方便当场对照 TF-IDF 的 0.750；benchmark 汇总以 preds/*.parquet 为准

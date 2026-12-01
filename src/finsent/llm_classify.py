@@ -5,6 +5,7 @@
   python -m finsent.llm_classify                           # Haiku 5.5 zero-shot, effort=low
   python -m finsent.llm_classify --few_shot                # few-shot
   python -m finsent.llm_classify --few_shot --effort medium
+  python -m finsent.llm_classify --model claude-opus-5-5 --gold   # Phase 6.4 → outputs/preds_gold/（同一 prompt）
 """
 import argparse
 import hashlib
@@ -16,7 +17,7 @@ import anthropic
 import pandas as pd
 from dotenv import load_dotenv
 
-from finsent.data import LABEL2ID, OUTPUTS_DIR, PROCESSED_DIR, PROJECT_ROOT
+from finsent.data import LABEL2ID, OUTPUTS_DIR, PROCESSED_DIR, PROJECT_ROOT, load_gold_headlines, save_gold_preds
 from finsent.evaluate import summarize
 
 # [改 4] 路径全部走 data.py 的常量：从任何目录运行，.env 和缓存都指向项目内
@@ -213,6 +214,8 @@ def main():
     p.add_argument("--workers", type=int, default=8, help="并发请求数")
     p.add_argument("--flip_test", type=int, default=None, metavar="N",
                    help="翻转率测试：随机抽 N 句（seed 0），用 replicate=1 重新请求，和 replicate=0 对比")
+    p.add_argument("--gold", action="store_true",
+                   help="Phase 6.4：给 gold 标题打分（不读标签），写 outputs/preds_gold/")
     args = p.parse_args()
     effort = None if args.effort.lower() == "none" else args.effort
 
@@ -220,6 +223,8 @@ def main():
     if args.flip_test:
         flip_test(test, args.model, args.few_shot, effort, args.flip_test, args.workers)
         return
+    if args.gold:   # 同一个 prompt、同一个缓存；模型同样看不到 symbol（和 encoder 一致）
+        test = load_gold_headlines().rename(columns={"headline": "sentence"})
     if args.limit:
         test = test.head(args.limit)
     cache = load_cache()
@@ -250,6 +255,14 @@ def main():
           f"(≈ ${cost / len(res) * 726:.3f} per 726-sentence run)")
 
     name = run_name(args.model, args.few_shot, effort)
+    if args.gold:
+        if args.limit:
+            print(pd.DataFrame({"pred": res["label"], "confidence": res["confidence"],
+                                "sentence": test["sentence"]}).to_string(max_colwidth=70))
+            print("(smoke test: preds not written)")
+            return
+        save_gold_preds(name, res["label"].fillna(-1).astype(int), confidence=res["confidence"])
+        return
     out = test[["sentence", "label", "all_agree"]].copy().reset_index(drop=True)
     # 失败记为 -1：macro_f1 只统计 labels=[0,1,2]，-1 对真实类别算漏判 → 失败一律按错误计分（保守）
     out["pred"] = res["label"].fillna(-1).astype(int)
