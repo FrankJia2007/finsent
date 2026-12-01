@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 from finsent.data import GOLD_DIR
-from finsent.news import WATCHLIST, fetch_watchlist, mentions_symbol
+from finsent.news import WATCHLIST, fetch_watchlist, is_market_move, mentions_symbol
 
 START, END = "2026-10-01", "2026-10-25"      # silver 池用 7–9 月，两段时间不重叠
 POOL = GOLD_DIR / "pool_2026-10.parquet"
@@ -26,6 +26,10 @@ TO_LABEL = GOLD_DIR / "to_label.csv"
 LABELED = GOLD_DIR / "labeled.csv"
 META = GOLD_DIR / "sample_meta.parquet"
 N_ON, N_OFF, SEED = 200, 100, 42
+# gold set = 抽样结果里 gold_id ≤ N_GOLD 的行（2026-12-01 决定从 300 减到 200，标注工作量）。
+# to_label.csv 在抽样时已随机打乱，所以前 200 行本身就是一个随机子集；按 id 截断而不是按内容挑，
+# 也不重新抽样 → 不会有「看过标题再决定要哪些」的选择偏差。gold_id 201–300 不标、不用。
+N_GOLD = 200
 CAP_FACTOR = 2           # 每个 symbol 在一层内最多抽 2 × 平均份额
 LABELS = ["negative", "neutral", "positive"]
 ALIASES = {"neg": "negative", "neu": "neutral", "pos": "positive"}
@@ -94,11 +98,29 @@ def sample(force: bool):
     print(f"\nWrote {TO_LABEL} ({len(s)} rows to label) and {META}")
 
 
+def gold_meta() -> pd.DataFrame:
+    """gold_id ≤ N_GOLD 的抽样元数据，权重按子集重算。
+
+    原权重 = 格子池中数量 / 300 条里抽中数量，所以 池中数量 = 原权重 × 抽中数量。子集里每格重新除以
+    子集抽中数量；子集里没有出现的 (层, symbol) 格子，其池中数量平摊到同层其余格子（每层权重和 = 该层池中数量）。
+    """
+    meta = pd.read_parquet(META)
+    cell = ["stratum", "symbol"]
+    pop = meta.groupby(cell)["weight"].first() * meta.groupby(cell).size()
+    sub = meta[meta["gold_id"] <= N_GOLD].copy()
+    sub["weight"] = [pop[(s, y)] / n for s, y, n in
+                     zip(sub["stratum"], sub["symbol"], sub.groupby(cell)["gold_id"].transform("size"))]
+    stratum_pop = pop.groupby(level="stratum").sum()
+    sub["weight"] *= sub["stratum"].map(stratum_pop / sub.groupby("stratum")["weight"].sum())
+    return sub.reset_index(drop=True)
+
+
 def read_labels(path=None, require_complete=True) -> pd.DataFrame:
     path = path or (LABELED if LABELED.exists() else TO_LABEL)
     df = pd.read_csv(path, encoding="utf-8-sig", dtype=str, keep_default_na=False)
+    df = df[df["gold_id"].astype(int) <= N_GOLD].reset_index(drop=True)
     df["label"] = df["label"].str.strip().str.lower().replace(ALIASES)
-    df["conf"] = df["conf"].str.strip().str.lower()
+    df["conf"] = df["conf"].str.strip().str.lower().replace({"h": "high", "l": "low"})   # strip() 也去掉 \xa0
     df["note"] = df["note"].str.strip()
     done = df["label"] != ""
     bad_label = df[done & ~df["label"].isin(LABELS)]
@@ -107,11 +129,13 @@ def read_labels(path=None, require_complete=True) -> pd.DataFrame:
     if len(bad_label):
         problems.append(f"label not in {LABELS}: gold_id {bad_label['gold_id'].tolist()[:20]}")
     if len(bad_conf):
-        problems.append(f"conf must be high/low on labeled rows: gold_id {bad_conf['gold_id'].tolist()[:20]}")
+        problems.append(f"conf must be high/low (or h/l) on labeled rows: gold_id {bad_conf['gold_id'].tolist()[:20]}")
     if require_complete and not done.all():
         problems.append(f"{(~done).sum()} rows unlabeled")
     if problems:
         raise SystemExit(f"{path.name}:\n  " + "\n  ".join(problems))
+    # market_move = 规则（news.is_market_move）∪ 标注时手写在 note 里的 market_move（2026-12-01 决定）
+    df["market_move"] = df["headline"].map(is_market_move) | df["note"].str.contains("market_move")
     return df
 
 
@@ -119,14 +143,18 @@ def check():
     path = LABELED if LABELED.exists() else TO_LABEL
     df = read_labels(path, require_complete=False)
     done = df[df["label"] != ""]
-    meta = pd.read_parquet(META)[["gold_id", "stratum"]].astype({"gold_id": str})
+    meta = gold_meta()[["gold_id", "stratum"]].astype({"gold_id": str})
     done = done.merge(meta, on="gold_id")
     print(f"{path.name}: {len(done)}/{len(df)} labeled, no format problems")
     # 标完之前不显示标签分布：看到「neutral 已经很多了」会影响后面的判断
     if len(done) == len(df):
         print(pd.crosstab(done["stratum"], done["label"], margins=True).to_string())
-        print(f"conf=low: {(done['conf'] == 'low').sum()}   "
-              f"market_move: {done['note'].str.contains('market_move').sum()}")
+        manual = done["note"].str.contains("market_move")
+        print(f"conf=low: {(done['conf'] == 'low').sum()}   market_move: {done['market_move'].sum()} "
+              f"(rule {done['headline'].map(is_market_move).sum()}, manual note {manual.sum()}, "
+              f"both {(manual & done['headline'].map(is_market_move)).sum()})")
+        print(pd.crosstab(done["stratum"], done["market_move"].map({True: "market_move", False: "other"}),
+                          margins=True).to_string())
 
 
 def main():

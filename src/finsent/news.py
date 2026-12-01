@@ -63,6 +63,24 @@ def mentions_symbol(headline: str, symbol: str) -> bool:
     return any(re.search(rf"(?<![a-z]){re.escape(n)}(?![a-z-])", headline.lower()) for n in names)
 
 
+# 「这条标题在报价格变动」：shares/stock(s) + 涨跌动词，或 涨跌动词 + 百分比，或 52-week high/low。
+# 2026-12-01 定稿（labeling_guide.md 规则 7 的自动版），之后不再根据模型结果调整。
+# 有意做得粗：任何证券或大盘的行情都算（Phase 9 关心的是「收益率的回声」，不只是本股票），
+# 代价是也会命中「有明确原因的行情」（"Netflix Shares Tumble Amid … Guidance Cut"）。
+MARKET_MOVE_RE = re.compile(
+    r"\b(?:shares?|stocks?)\b.*\b(?:jumps?|soars?|surges?|rises?|rising|climbs?|falls?|drops?|slumps?|sinks?"
+    r"|tumbles?|plunges?|rall(?:y|ies)|gains?|slides?|edges? (?:higher|lower)|up|down)\b"
+    r"|\b(?:jumps?|soars?|surges?|tumbles?|plunges?|sinks?|slumps?)\b.*\d+(?:\.\d+)?%"
+    r"|52-week (?:high|low)",
+    re.IGNORECASE,
+)
+
+
+def is_market_move(headline: str) -> bool:
+    """标题是否在报道价格行情（规则 7 的确定性近似，Phase 6 报分、Phase 8/9 过滤共用）。"""
+    return bool(MARKET_MOVE_RE.search(headline))
+
+
 def _get(path: str, **params):
     """带重试的 GET：429（限速）、5xx 和网络错误都指数退避后重试。"""
     key = os.environ.get("FINNHUB_API_KEY")

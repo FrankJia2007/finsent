@@ -155,7 +155,7 @@ already been seen. One was removed: a near-duplicate of the Cohen & Steers examp
 
 `to_label.csv` / `labeled.csv` columns: `gold_id`, `headline`, `symbol`, `source`, `published_utc`, `label`
 (`negative` / `neutral` / `positive`), `note` (reason for hard cases; `market_move` for rule 7), `conf`
-(`high` / `low` — fill on every row). Workflow: copy `to_label.csv` to `labeled.csv` once and label
+(`high` / `low`, or `h` / `l` — fill on every row). Labels may be written `neg` / `neu` / `pos`. Workflow: copy `to_label.csv` to `labeled.csv` once and label
 `labeled.csv`; `to_label.csv` stays as the untouched sample. `python -m finsent.gold check` validates the
 file and shows progress only — the label distribution appears once every row is done.
 
@@ -171,6 +171,11 @@ file and shows progress only — the label distribution appears once every row i
   2× its fair share, so high-volume symbols (NVDA) do not dominate. `random_state=42`.
 - `sample_meta.parquet` keeps each row's stratum and sampling weight (pool count / sampled count in its
   stratum × symbol cell).
+- **The gold set is `gold_id` 1–200** (reduced from 300 on 2026-12-01 for labeling effort, after 180 rows
+  were labeled). The file was shuffled at sampling time, so the first 200 ids are a random subset of the
+  frozen sample — truncating by id, not choosing by content and not resampling. Result: 134 on-topic /
+  66 off-topic, all 30 symbols on-topic; weights are recomputed for the subset (`gold.gold_meta()`).
+  Rows 201–300 stay unlabeled and unused.
 - Reporting (Phase 6.4): **on-topic** is the primary score (domain shift, teacher choice); **off-topic**
   shows how models behave on headlines not about the symbol (Phase 8 design: filter, or give the model the
   symbol); the **weighted** score estimates performance on the pipeline's real input. Each also with and
@@ -181,6 +186,19 @@ from the symbol's view. On off-topic rows this mismatch is part of what is measu
 are a separate stratum and never mixed silently into the primary score.
 
 ## 8. Version log
+
+- **v2.1, post-labeling notes** (2026-12-01, all 200 rows labeled, before any model was scored) —
+  (1) Rule 7's `market_move` flag was applied by hand to only 1 row, so the flag used in reporting is
+  **deterministic**: `news.is_market_move()` (price-move wording: shares/stock + rise/fall verbs, verb + %,
+  52-week high/low — any security or the market) **∪** the manual note. 18 rule hits + 1 manual
+  ("Walmart Stock Moves Higher", which the rule misses) = 19 rows (14 on-topic, 5 off-topic). The rule is
+  coarse on purpose (it also catches moves with a stated cause and other companies' moves) and is frozen:
+  never tuned on model results. (2) Rule 8 was not followed literally: of 32 `conf=low` rows, 20 keep a
+  direction (10 positive, 10 negative) instead of neutral, and none has a `note`. Labels kept as written;
+  the `conf=high` subset excludes all 32. (3) `published_utc` in `labeled.csv` was restored from
+  `to_label.csv` after a spreadsheet app rewrote it as `10/7/26 17:04`; no other column touched.
+- **v2.1, sample-size note** (2026-12-01, 180 rows labeled) — gold set reduced to `gold_id` 1–200 (Section 7).
+  No rule changed; labels already written are untouched.
 
 - **v2.1** (2026-11-30, before any 2026 headline was labeled) — Section 7: stratified sampling
   (on-topic 200 / off-topic 100, per-symbol cap, sampling weights) instead of a plain random 300, after a
