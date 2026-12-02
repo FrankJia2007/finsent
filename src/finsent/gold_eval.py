@@ -104,8 +104,9 @@ def show(t, g, reference):
 
     S = slices(g)
     n = {k: int(v.sum()) for k, v in S.items()}
+    dup = t["model"].duplicated(keep=False)          # 同一模型多种训练方式（finbert 50agree / zeroshot）→ 带上 train
     view = pd.DataFrame({
-        "model": t["model"], "n": t["n_seeds"],
+        "model": t["model"].where(~dup, t["model"] + " (" + t["train"] + ")"), "n": t["n_seeds"],
         f"on-topic ({n['on_topic']}) [CI]": [f"{r.on_topic:.3f} [{r.on_lo:.3f},{r.on_hi:.3f}]" for r in t.itertuples()],
         f"−mm ({n['on_no_mm']})": t["on_no_mm"].map(f3),
         f"conf=hi ({n['on_conf_high']})": t["on_conf_high"].map(f3),
@@ -123,7 +124,7 @@ def show(t, g, reference):
     print("\nOn-topic behaviour (gold: "
           + " / ".join(f"{ID2LABEL[k]} {v}" for k, v in g.loc[S['on_topic'], 'y'].value_counts().sort_index().items())
           + f"; gold positive share {(g.loc[S['on_topic'], 'y'] == 2).mean():.0%})")
-    beh = pd.DataFrame({"model": t["model"], "rec neg/neu/pos": [f"{a:.2f}/{b:.2f}/{c:.2f}" for a, b, c in
+    beh = pd.DataFrame({"model": view["model"], "rec neg/neu/pos": [f"{a:.2f}/{b:.2f}/{c:.2f}" for a, b, c in
                                                                   zip(t.rec_neg, t.rec_neu, t.rec_pos)],
                         "pred positive share": t["pred_pos_share_on"].map("{:.0%}".format),
                         "off-topic: neutral→sentiment": t["off_false_sentiment"].map("{:.0%}".format)})
