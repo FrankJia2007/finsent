@@ -1,0 +1,7 @@
+# Streamlit Community Cloud reads this file (entrypoint directory first), not the root pyproject:
+# the dashboard only reads parquet, so no torch / transformers here.
+streamlit>=1.67
+pandas>=3.1
+plotly>=7.1
+pyarrow>=26.0
+numpy>=2.4

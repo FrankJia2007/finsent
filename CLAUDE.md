@@ -28,7 +28,7 @@ Primary metric: **macro-F1**, not accuracy. See §6 — neutral is 59.4% of the 
 - [x] **Phase 5** benchmark aggregation + error analysis — `collection.py` final table, `error_analysis.py` (errors vs annotator agreement, hard core), findings in §6
 - [x] **Phase 6** gold set / domain shift — 6.0 labeling guide v2, 6.1 Finnhub key, 6.2 `news.py` done; 6.3a κ self-test **passed** (κ = 0.906, §6); 6.3b stratified sample via `gold.py` (§6); gold set = `gold_id` 1–200 labeled and frozen (`3274c66`); **6.4 scored** (all models, §6): every model drops 0.23–0.32, ranking collapses. Still open, running alongside Phase 7: blind error coding (`gold_errors.py`, codebook committed `22c444b` before coding; user codes 93 headlines), intra-annotator κ ~2026-12-08
 - [x] **Phase 7** distillation — 23,064 Haiku silver labels ($1.62) → ModernBERT student (silver+pb): **gold 0.618 ≈ teacher 0.610 at 16 ms/headline on CPU** (§6); `predict.py` reproduces the Colab predictions locally; public on HF Hub as [`Frankjia2007/finsent-modernbert`](https://huggingface.co/Frankjia2007/finsent-modernbert)
-- [ ] **Phase 8** daily pipeline + dashboard ← **in progress**: 8.1 `market.py` + 8.2 `pipeline.py` (tests pass), 8.3 backfill done (131k rows, 108 trading days, 2026-07-01 → 12-02, §6); 8.4 Actions workflow written; 8.5 Streamlit app next
+- [ ] **Phase 8** daily pipeline + dashboard ← **in progress**: 8.1 `market.py` + 8.2 `pipeline.py` (tests pass), 8.3 backfill done (131k rows, 108 trading days, 2026-07-01 → 12-02, §6); 8.4 Actions workflow live (first manual run 2026-12-02 succeeded, §6); 8.5 Streamlit app written (`app/`), deploying to Streamlit Community Cloud
 - [ ] Phase 9 signal analysis · Phase 10 README/résumé
 
 ## 3. Layout
@@ -69,14 +69,13 @@ finsent/
 │   ├── market.py             # Phase 8.1: NYSE sessions, news → trade_date (first close strictly after publish time), yfinance Open/Close
 │   ├── pipeline.py           # Phase 8.2: run (daily) / backfill / aggregate — fetch → flags → score on-topic → day partitions → aggregates → prices → runs.csv
 │   └── silver.py             # Phase 7.1/7.4: fetch Jul–Sep pool (resumable per symbol) → build on-topic candidates, excluding anything in the October gold pool → split teacher labels 90/5/5
-├── app/                      # Phase 8 Streamlit (to write)
+├── app/                      # Phase 8.5: streamlit_app.py (reads data/live only, no finsent import) + requirements.txt (no torch; Streamlit Cloud reads it first)
 ├── tests/                    # pytest: test_market.py (alignment edge cases), test_pipeline.py (idempotency, dedupe, volume alerts)
 ├── .github/workflows/daily.yml  # Phase 8.4: daily 22:00 UTC → pipeline run → commit data/live
 ├── outputs/                  # results_*.csv, preds/, runs/ (gitignored)
 └── models/                   # saved weights (gitignored)
 ```
 
-Still to be written: `app/streamlit_app.py` + `app/requirements.txt` (P8.5).
 
 ## 4. Environment and commands
 
@@ -112,6 +111,7 @@ uv run python -m finsent.distill_eval latency   # CPU ms/headline for each encod
 uv run python -m finsent.distill_eval           # Phase 7 report card (aggregate only)
 uv run python -m finsent.predict "headline" ...  # score headlines with the deployed student (models/ModernBERT-base_silver+pb_s1); --file/--column/--out for batches
 uv run python -m finsent.predict --check        # local CPU vs Colab gold predictions (no labels read)
+uv run streamlit run app/streamlit_app.py    # dashboard on localhost:8501
 uv run pytest -q                              # market alignment + pipeline idempotency tests
 uv run python -m finsent.pipeline run       # daily job (Actions): refetch last 3 UTC days, ingest new rows, rebuild aggregates + prices
 uv run python -m finsent.pipeline backfill  # one-off (done): ingest both frozen pools + fetch 10-26 → yesterday (~25 min)
@@ -355,6 +355,8 @@ Paired bootstrap (A − B):
 - **Volume alert**: a complete UTC day < 0.5 × median of the same weekday over the previous 4 weeks, NYSE weekday holidays exempt (weekends run ~340 vs ~1,250 rows/day — a plain 28-day median flagged every weekend). On the full history it flags exactly 08-11 → 08-30, the known Yahoo gap.
 - **Schedule**: one run per day, every day, 22:00 UTC (after the close all year); GitHub Actions on CPU torch (Linux-only `[tool.uv.sources]` → pytorch-cpu index). Dashboard: Streamlit Community Cloud, `app/requirements.txt` without torch.
 - **8.3 backfill executed 2026-12-02**: 131,338 rows (silver pool 69,161 + gold pool 22,347 + fetched 10-26 → 12-01 39,830), 50,388 on-topic, 44,739 unique headlines scored at 8.2 ms each (M5 CPU), 108 trading days 07-01 → 12-02 (07-01 and 12-02 partial). On-topic `in_silver_train` share: Jul–Sep 0.88–0.90, Oct–Dec 0.002–0.007 (recurring templates) → a clean in-sample break at 10-01; Phase 9 must report an Oct-onward robustness check. All 300 gold headlines matched (488 rows). Volume grows: 987 (Jul) → 1,035 (Nov) → 1,261 (Dec) rows/day; Aug 456 with Yahoo at 57% (gap). market_move 6–10% of on-topic per month. On-topic positive share drifts 35% (Jul) → 26% (Nov) — not interpreted yet.
+- **8.4 first Actions run (manual, 2026-12-02 15:31 UTC) succeeded**: refetched 11-29 → 12-02, 3,342 rows, 445 new (all published 12-02 — no late arrivals for the earlier days), 177 headlines scored, bot commit pushed. **Runner latency 58.6 ms/headline** (ubuntu-latest CPU, batch 32, incl. the first batch) vs 8.2 on the M5 → ~7× slower, still < 1 min for a full day (~450 unique on-topic headlines). No `(url, symbol)` duplicates in the store → Finnhub ids are stable across fetches.
+- **8.5 dashboard** (decided with the user 2026-12-02): default measure `sentiment_ex_mm` (sidebar switch). Main chart = two stacked panels on a shared trading-day x-axis (no dual y-axis): bars = **deviation from the previous-30-trading-day mean** (raw daily mean is > 0 on 94% of days because of the over-call; deviation > 0 on 43%), raw value + z in the hover; ETF close below; Jul–Sep shaded as in-sample. Ticker heatmap last 20 days (blue–gray–red, 0 = gray). Drill-down top/bottom headlines with links, **`in_gold` rows hidden while `HIDE_GOLD = True`** (flip after the error coding + relabel). Data-health panel: per-source volume, last run, truncation / low-volume warnings. Pos/neg share KPI is always over all on-topic headlines (labeled as such). The frozen `is_market_move()` rule misses e.g. "Why Is NVIDIA Stock Falling Wednesday?" — noted, not changed.
 
 ## 7. Known pitfalls
 
