@@ -26,7 +26,7 @@ NAME_RE = re.compile(r"^(?P<model>[^_]+)_(?P<train>.+)_s(?P<seed>\d+)$")
 FAMILY = {"majority": "baseline", "tfidf-lr": "baseline", "ModernBERT-base": "encoder",
           "deberta-v3-base": "encoder", "finbert": "encoder (saw PhraseBank)",
           "haiku-5-5": "llm", "opus-5-5": "llm"}
-ORDER = ["baseline", "encoder", "encoder (saw PhraseBank)", "llm"]
+ORDER = ["baseline", "encoder", "encoder (saw PhraseBank)", "llm", "student (Phase 7)"]
 
 
 def load_gold() -> pd.DataFrame:
@@ -69,7 +69,8 @@ def table(g, runs, reference, n_boot):
     out = []
     for (model, train), r in configs:
         P = list(r["pred"])
-        row = {"family": FAMILY.get(model, "other"), "model": model, "train": train, "n_seeds": len(P)}
+        fam = "student (Phase 7)" if "silver" in train else FAMILY.get(model, "other")   # 蒸馏学生单列
+        row = {"family": fam, "model": model, "train": train, "n_seeds": len(P)}
         for name, m in S.items():
             m = m.to_numpy()
             row[name] = np.mean([macro_f1(y[m], p[m]) for p in P])
