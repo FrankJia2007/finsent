@@ -6,6 +6,8 @@
   python -m finsent.llm_classify --few_shot                # few-shot
   python -m finsent.llm_classify --few_shot --effort medium
   python -m finsent.llm_classify --model claude-opus-5-5 --gold   # Phase 6.4 → outputs/preds_gold/（同一 prompt）
+  python -m finsent.llm_classify --silver --limit 100      # Phase 7.2 smoke：随机 100 条候选，成本外推到全量
+  python -m finsent.llm_classify --silver                  # Phase 7.2 老师打标签 → data/silver/teacher_<run>.parquet
 """
 import argparse
 import hashlib
@@ -17,7 +19,8 @@ import anthropic
 import pandas as pd
 from dotenv import load_dotenv
 
-from finsent.data import LABEL2ID, OUTPUTS_DIR, PROCESSED_DIR, PROJECT_ROOT, load_gold_headlines, save_gold_preds
+from finsent.data import (ID2LABEL, LABEL2ID, OUTPUTS_DIR, PROCESSED_DIR, PROJECT_ROOT, SILVER_DIR,
+                          load_gold_headlines, save_gold_preds)
 from finsent.evaluate import summarize
 
 # [改 4] 路径全部走 data.py 的常量：从任何目录运行，.env 和缓存都指向项目内
@@ -203,6 +206,30 @@ def flip_test(test, model, few_shot, effort, n, workers):
     print(f"replicate=1 cost: ${tin / 1e6 * pin + tout / 1e6 * pout:.4f}")
 
 
+def save_silver(cand, res, name, cost, n_full, smoke):
+    """老师标签：每条候选一行。失败的保留（label=-1）并计数 —— 7.4 切分时剔除，不在这里悄悄丢掉。"""
+    out = cand[["silver_id", "symbol", "sentence", "published_utc", "market_move"]].copy()
+    out["label"] = res["label"].fillna(-1).astype(int).to_numpy()
+    out["confidence"] = res["confidence"].to_numpy()
+    out["fail_reason"] = res["fail_reason"].to_numpy()
+    ok = out["label"] >= 0
+    dist = out.loc[ok, "label"].map(ID2LABEL).value_counts(normalize=True)
+    print("label distribution:", {k: f"{v:.1%}" for k, v in dist.items()},
+          "| gold on-topic: negative 10.4% / neutral 69.4% / positive 20.1%")
+    print("confidence:", out.loc[ok, "confidence"].describe()[["mean", "25%", "50%", "75%"]].round(2).to_dict(),
+          f"| share ≥ 0.9: {(out.loc[ok, 'confidence'] >= 0.9).mean():.0%}")
+    print(f"market_move rows: {out.loc[ok & out['market_move'], 'label'].map(ID2LABEL).value_counts().to_dict()}")
+    print(f"cost: ${cost:.4f} for {len(out)} → est. ${cost / len(out) * n_full:.2f} for all {n_full:,} candidates")
+    if smoke:
+        print(out.assign(label=out["label"].map(ID2LABEL))[["label", "confidence", "symbol", "sentence"]]
+              .head(25).to_string(max_colwidth=80))
+        print("(smoke test: nothing written)")
+        return
+    path = SILVER_DIR / f"teacher_{name}.parquet"
+    out.to_parquet(path, index=False)
+    print(f"Saved {path}: {int(ok.sum())} labeled, {int((~ok).sum())} failed")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--model", default="claude-haiku-5-5")
@@ -216,6 +243,8 @@ def main():
                    help="翻转率测试：随机抽 N 句（seed 0），用 replicate=1 重新请求，和 replicate=0 对比")
     p.add_argument("--gold", action="store_true",
                    help="Phase 6.4：给 gold 标题打分（不读标签），写 outputs/preds_gold/")
+    p.add_argument("--silver", action="store_true",
+                   help="Phase 7.2：给 data/silver/candidates.parquet 打老师标签；--limit N = 随机 N 条 smoke test")
     args = p.parse_args()
     effort = None if args.effort.lower() == "none" else args.effort
 
@@ -225,15 +254,28 @@ def main():
         return
     if args.gold:   # 同一个 prompt、同一个缓存；模型同样看不到 symbol（和 encoder 一致）
         test = load_gold_headlines().rename(columns={"headline": "sentence"})
-    if args.limit:
+    if args.silver:
+        test = pd.read_parquet(SILVER_DIR / "candidates.parquet").rename(columns={"headline": "sentence"})
+        n_full = len(test)
+        if args.limit:   # 随机抽而不是 head：候选按日期排序，head 只会是 7 月初
+            test = test.sample(args.limit, random_state=0)
+        test = test.reset_index(drop=True)
+    elif args.limit:
         test = test.head(args.limit)
     cache = load_cache()
     n_cached = sum(cache_key(s, args.model, args.few_shot, effort, args.replicate) in cache
                    for s in test["sentence"])
     print(f"{len(test)} sentences, {n_cached} already cached, {len(test) - n_cached} to request")
 
+    done = [0]
+
     def work(s):
         try:
+            if args.silver:
+                with _cache_lock:
+                    done[0] += 1
+                    if done[0] % 1000 == 0:
+                        print(f"  {done[0]}/{len(test)}", flush=True)
             return classify(s, args.model, args.few_shot, effort, args.replicate, cache)
         except anthropic.APIError as e:      # SDK 已自动重试 429/5xx；仍失败的记为失败，不中断整批
             return {"label": None, "parse_ok": False, "fail_reason": f"{type(e).__name__}: {e}",
@@ -255,6 +297,9 @@ def main():
           f"(≈ ${cost / len(res) * 726:.3f} per 726-sentence run)")
 
     name = run_name(args.model, args.few_shot, effort)
+    if args.silver:
+        save_silver(test, res, name, cost, n_full, smoke=bool(args.limit))
+        return
     if args.gold:
         if args.limit:
             print(pd.DataFrame({"pred": res["label"], "confidence": res["confidence"],

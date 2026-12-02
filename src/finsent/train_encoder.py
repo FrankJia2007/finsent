@@ -4,8 +4,10 @@
 用法示例：
   python -m finsent.train_encoder --model ProsusAI/finbert --seed 42 --only_allagree
   python -m finsent.train_encoder --model answerdotai/ModernBERT-base --seed 1
-  python -m finsent.train_encoder --model microsoft/deberta-v3-base \
-         --train_file data/silver/train.parquet        # Phase 7 蒸馏时用
+  # Phase 7 学生：silver 训练、silver val 选 checkpoint；--add_pb_train = 再并上 PhraseBank 50agree train
+  python -m finsent.train_encoder --model answerdotai/ModernBERT-base --seed 1 \
+         --train_file data/silver/train.parquet --val_file data/silver/val.parquet \
+         [--add_pb_train] --gold --silver_test [--save_model]
 """
 import argparse
 from pathlib import Path
@@ -21,7 +23,7 @@ from transformers import (AutoConfig, AutoModelForSequenceClassification,
                           AutoTokenizer, DataCollatorWithPadding, Trainer,
                           TrainingArguments, set_seed)
 
-from finsent.data import (ID2LABEL, LABEL2ID, MODELS_DIR, OUTPUTS_DIR, PROCESSED_DIR,
+from finsent.data import (ID2LABEL, LABEL2ID, MODELS_DIR, OUTPUTS_DIR, PROCESSED_DIR, SILVER_DIR,
                           load_gold_headlines, save_gold_preds)
 from finsent.evaluate import summarize
 
@@ -93,6 +95,10 @@ def main():
     # 同时把 test 预测写到 outputs/preds_rerun/，**不覆盖** Phase 3 的 outputs/preds/（GPU 重训结果不会逐位相同，
     # 覆盖会悄悄改掉 Phase 3–5 的数字），并打印和原 run 的对比作为复现检查。
     p.add_argument("--gold", action="store_true", help="also score the Phase 6 gold headlines")
+    p.add_argument("--add_pb_train", action="store_true",
+                   help="Phase 7: append PhraseBank 50agree train to --train_file (run tag gets '+pb')")
+    p.add_argument("--silver_test", action="store_true",
+                   help="Phase 7: also predict data/silver/test.parquet (teacher labels) → outputs/preds_silver/")
     args = p.parse_args()
 
     set_seed(args.seed)   # 固定 Python / numpy / torch 的随机种子
@@ -102,6 +108,10 @@ def main():
     train = pd.read_parquet(train_path)
     val = pd.read_parquet(Path(args.val_file).resolve())
     test = pd.read_parquet(Path(args.test_file).resolve())
+    if args.add_pb_train:
+        pb = pd.read_parquet(PROCESSED_DIR / "train.parquet")
+        train = pd.concat([train[["sentence", "label"]], pb[["sentence", "label"]]], ignore_index=True)
+        print(f"[info] +PhraseBank train: {len(train)} rows")
     if args.only_allagree:
         train, val = train[train.all_agree], val[val.all_agree]
     if args.subsample is not None:
@@ -139,6 +149,8 @@ def main():
         data_tag = "50agree"
     else:
         data_tag = train_path.parent.name
+    if args.add_pb_train:
+        data_tag += "+pb"                          # 例如 silver+pb
     if args.subsample is not None:
         data_tag += f"-n{args.subsample}"          # 例如 50agree-n1569，和完整 50agree 区分开
     run_name = f"{args.model.split('/')[-1]}_{data_tag}_s{args.seed}"
@@ -184,11 +196,32 @@ def main():
     out["pred"] = probs.argmax(-1)
     out[["p_neg", "p_neu", "p_pos"]] = probs
     out["model"], out["seed"] = run_name.rsplit("_s", 1)[0], args.seed
-    preds_dir = OUTPUTS_DIR / ("preds_rerun" if args.gold else "preds")
+    # outputs/preds/ 只收 Phase 3 的 PhraseBank 训练 run（collection.py 汇总它）；Phase 6+ 重训和 Phase 7 学生一律进 preds_rerun/
+    phrasebank_only = train_path.parent == PROCESSED_DIR and not args.add_pb_train
+    preds_dir = OUTPUTS_DIR / ("preds" if phrasebank_only and not args.gold else "preds_rerun")
     preds_dir.mkdir(parents=True, exist_ok=True)
     out_path = preds_dir / f"{run_name}.parquet"
     out.to_parquet(out_path, index=False)
     print(f"Saved predictions to {out_path}")
+
+    def predict_probs(sentences):
+        ds = Dataset.from_pandas(pd.DataFrame({"sentence": list(sentences)})).map(tokenize, batched=True)
+        lg = trainer.predict(ds).predictions
+        lg = lg[0] if isinstance(lg, tuple) else lg
+        return torch.softmax(torch.tensor(lg), dim=-1).numpy()
+
+    if args.silver_test:   # 忠实度：学生 vs 老师（label 列 = 老师的标签，不是人工标签）
+        st = pd.read_parquet(SILVER_DIR / "test.parquet")
+        s_probs = predict_probs(st["sentence"])
+        so = st[["silver_id", "sentence", "label", "confidence"]].copy()
+        so["pred"] = s_probs.argmax(-1)
+        so[["p_neg", "p_neu", "p_pos"]] = s_probs
+        so["model"], so["seed"] = run_name.rsplit("_s", 1)[0], args.seed
+        sdir = OUTPUTS_DIR / "preds_silver"
+        sdir.mkdir(parents=True, exist_ok=True)
+        so.to_parquet(sdir / f"{run_name}.parquet", index=False)
+        print(f"[silver test] agreement with teacher {(so['pred'] == so['label']).mean():.3f} "
+              f"(n = {len(so)}), macro-F1 vs teacher {f1_score(so['label'], so['pred'], average='macro'):.3f}")
 
     if args.gold:
         orig = OUTPUTS_DIR / "preds" / f"{run_name}.parquet"

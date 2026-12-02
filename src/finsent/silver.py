@@ -3,6 +3,7 @@
 用法：
   python -m finsent.silver fetch    # watchlist × 2026-07-01..09-30，约 50 分钟；按 symbol 分段存盘，断了重跑会接着抓
   python -m finsent.silver build    # pool → data/silver/candidates.parquet（7.2 交给老师打标签的输入）
+  python -m finsent.silver split    # 老师标签 → data/silver/train / val / test.parquet（7.4，分层随机 90/5/5）
 
 设计（CLAUDE.md §6 Phase 7 决定，2026-12-01）：
 - **时间上与 gold 不重叠**：gold 池是 2026-10-01..25，silver 用 07-01..09-30。只按「标题完全相同」去掉 gold
@@ -30,6 +31,8 @@ PARTS_DIR = SILVER_DIR / "pool_parts"                 # 每个 symbol 一个文�
 POOL = SILVER_DIR / "pool_2026-07-09.parquet"
 CANDIDATES = SILVER_DIR / "candidates.parquet"
 SEED = 7
+TEACHER = SILVER_DIR / "teacher_haiku-5-5_zeroshot-low_s0.parquet"    # 7.2 的输出（Haiku 5.5 zero-shot, effort low）
+SPLIT_SEED, VAL_FRAC, TEST_FRAC = 0, 0.05, 0.05
 
 
 def norm_key(h: str) -> str:
@@ -97,12 +100,36 @@ def build(force: bool):
     print("sources:", out["source"].value_counts().head(6).to_dict())
 
 
+def split(force: bool):
+    """7.4：分层随机切分。val 用来选 checkpoint；test 只用来量学生对老师的忠实度（fidelity）——
+    对真相的准确度只在 gold 上量。标签 = 老师的预测，失败行（label=-1）在这里剔除并计数。
+    已知局限：同一模板的标题（"X (XOM) Gains As Market Dips…"）会同时出现在 train 和 test，
+    所以 silver test 上的一致率偏乐观；这正是 gold（时间上分开、人工标注）存在的意义。"""
+    from sklearn.model_selection import train_test_split
+    paths = {k: SILVER_DIR / f"{k}.parquet" for k in ("train", "val", "test")}
+    if any(p.exists() for p in paths.values()) and not force:
+        raise SystemExit("silver split exists — frozen (models may have been trained on it). Use --force.")
+    t = pd.read_parquet(TEACHER)
+    bad = t["label"] < 0
+    print(f"{len(t)} teacher labels, {int(bad.sum())} failures dropped")
+    t = t[~bad]
+    rest, test = train_test_split(t, test_size=TEST_FRAC, stratify=t["label"], random_state=SPLIT_SEED)
+    train, val = train_test_split(rest, test_size=VAL_FRAC / (1 - TEST_FRAC), stratify=rest["label"],
+                                  random_state=SPLIT_SEED)
+    cols = ["silver_id", "sentence", "label", "confidence", "symbol", "published_utc", "market_move"]
+    for k, df in [("train", train), ("val", val), ("test", test)]:
+        df = df.sort_values("silver_id")[cols].reset_index(drop=True)
+        df.to_parquet(paths[k], index=False)
+        dist = df["label"].value_counts(normalize=True).sort_index().round(3).tolist()
+        print(f"{k:5s} {len(df):6,} rows  neg/neu/pos {dist}  → {paths[k].name}")
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["fetch", "build"])
+    p.add_argument("cmd", choices=["fetch", "build", "split"])
     p.add_argument("--force", action="store_true")
     a = p.parse_args()
-    {"fetch": fetch, "build": build}[a.cmd](a.force)
+    {"fetch": fetch, "build": build, "split": split}[a.cmd](a.force)
 
 
 if __name__ == "__main__":
