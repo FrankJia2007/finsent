@@ -30,6 +30,7 @@ WATCHLIST = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "J
              "UNH", "XOM", "JNJ", "WMT", "MA", "PG", "HD", "COST", "NFLX", "AMD",
              "BAC", "KO", "PEP", "CRM", "ORCL", "INTC", "DIS", "BA", "NKE", "PFE")
 COLUMNS = ["id", "published_utc", "symbol", "headline", "source", "url"]
+TRUNCATED: list[str] = []   # 本进程里触顶（很可能被截断）的 "SYMBOL YYYY-MM-DD"，Phase 8 写进运行日志
 
 # 公司名 / 常见别名（小写，按词边界、不区分大小写匹配）。故意不收容易误伤的词：
 # "Chase"（动词 chase）、"Musk"（SpaceX、xAI 的新闻也会提到他）。
@@ -135,6 +136,7 @@ def company_news(symbol: str, start: str, end: str) -> pd.DataFrame:
         df = _normalize(_get("/company-news", symbol=symbol, **{"from": day, "to": day}), symbol=symbol)
         if len(df) >= PAGE_CAP:
             print(f"[warn] {symbol} {day}: {len(df)} items — likely truncated by Finnhub's per-request cap")
+            TRUNCATED.append(f"{symbol} {day}")
         frames.append(df)
     out = pd.concat(frames, ignore_index=True)
     return out.drop_duplicates("id").sort_values("published_utc").reset_index(drop=True)

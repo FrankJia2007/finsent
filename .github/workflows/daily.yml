@@ -1,0 +1,55 @@
+name: daily-sentiment
+
+on:
+  schedule:
+    # Once a day, every day (weekend news rolls into Monday's trade_date; the 3-day refetch fills late items).
+    # 22:00 UTC = 17:00 EST / 18:00 EDT, after the NYSE close all year. GitHub may start scheduled runs late.
+    - cron: "0 22 * * *"
+  workflow_dispatch:
+    inputs:
+      lookback:
+        description: "Refetch this many earlier UTC days"
+        default: "3"
+
+permissions:
+  contents: write              # commit data/live back to the repo
+
+concurrency:
+  group: daily-sentiment       # never two runs writing the same partitions
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install (CPU torch on Linux, see pyproject [tool.uv.sources])
+        run: uv sync --frozen --no-dev
+
+      - name: Cache the pinned HF model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-finsent-modernbert-7a11177
+
+      - name: Fetch, score, aggregate
+        run: uv run --frozen --no-dev python -m finsent.pipeline run --lookback "${{ inputs.lookback || '3' }}"
+        env:
+          FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
+          HF_HUB_DISABLE_TELEMETRY: "1"
+
+      - name: Commit updated data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/live
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "data: daily update $(date -u +%F)"
+          git pull --rebase
+          git push

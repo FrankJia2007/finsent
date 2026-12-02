@@ -31,11 +31,12 @@ MAX_LENGTH = 64            # 和训练一致（§6：标题均 12.6 词）
 
 
 class Scorer:
-    def __init__(self, model=DEFAULT_MODEL, device: str = "cpu", batch_size: int = 32):
+    def __init__(self, model=DEFAULT_MODEL, device: str = "cpu", batch_size: int = 32, revision: str | None = None):
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
         model = str(model)
-        self.tok = AutoTokenizer.from_pretrained(model)
-        self.model = AutoModelForSequenceClassification.from_pretrained(model, dtype=torch.float32).to(device).eval()
+        self.tok = AutoTokenizer.from_pretrained(model, revision=revision)
+        self.model = AutoModelForSequenceClassification.from_pretrained(
+            model, revision=revision, dtype=torch.float32).to(device).eval()
         self.device, self.batch_size = device, batch_size
         # 模型的第 i 个输出 → 项目的类别 id；三个类必须一个不少
         id2label = {int(k): str(v).lower() for k, v in self.model.config.id2label.items()}
@@ -64,8 +65,10 @@ class Scorer:
                              "p_neg": p[:, 0], "p_neu": p[:, 1], "p_pos": p[:, 2]})
 
 
-def load_scorer(model=DEFAULT_MODEL, device: str = "cpu", batch_size: int = 32) -> Scorer:
-    return Scorer(model, device, batch_size)
+def load_scorer(model=DEFAULT_MODEL, device: str = "cpu", batch_size: int = 32,
+                revision: str | None = None) -> Scorer:
+    """revision：HF Hub 的 commit hash —— Phase 8 钉死版本，模型仓库更新也不会悄悄改变线上分数。"""
+    return Scorer(model, device, batch_size, revision)
 
 
 def check(model):

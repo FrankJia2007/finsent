@@ -28,7 +28,7 @@ Primary metric: **macro-F1**, not accuracy. See §6 — neutral is 59.4% of the 
 - [x] **Phase 5** benchmark aggregation + error analysis — `collection.py` final table, `error_analysis.py` (errors vs annotator agreement, hard core), findings in §6
 - [x] **Phase 6** gold set / domain shift — 6.0 labeling guide v2, 6.1 Finnhub key, 6.2 `news.py` done; 6.3a κ self-test **passed** (κ = 0.906, §6); 6.3b stratified sample via `gold.py` (§6); gold set = `gold_id` 1–200 labeled and frozen (`3274c66`); **6.4 scored** (all models, §6): every model drops 0.23–0.32, ranking collapses. Still open, running alongside Phase 7: blind error coding (`gold_errors.py`, codebook committed `22c444b` before coding; user codes 93 headlines), intra-annotator κ ~2026-12-08
 - [x] **Phase 7** distillation — 23,064 Haiku silver labels ($1.62) → ModernBERT student (silver+pb): **gold 0.618 ≈ teacher 0.610 at 16 ms/headline on CPU** (§6); `predict.py` reproduces the Colab predictions locally; public on HF Hub as [`Frankjia2007/finsent-modernbert`](https://huggingface.co/Frankjia2007/finsent-modernbert)
-- [ ] **Phase 8** daily pipeline + dashboard ← **next**
+- [ ] **Phase 8** daily pipeline + dashboard ← **in progress**: 8.1 `market.py` + 8.2 `pipeline.py` (tests pass), 8.3 backfill done (131k rows, 108 trading days, 2026-07-01 → 12-02, §6); 8.4 Actions workflow written; 8.5 Streamlit app next
 - [ ] Phase 9 signal analysis · Phase 10 README/résumé
 
 ## 3. Layout
@@ -43,7 +43,7 @@ finsent/
 │   ├── processed/            # train/val/test.parquet — committed on purpose, see §5
 │   ├── gold/                 # Phase 6: labeling_guide.md (v2.1); calibration_blind.csv + calibration_truth.parquet (κ self-test, done); pool_2026-10.parquet (frozen Finnhub pull) → to_label.csv (untouched sample) + sample_meta.parquet (stratum, weight) → labeled.csv (user); error_codebook.md + error_coding.csv (6.4 error analysis, user codes)
 │   ├── silver/               # Phase 7: pool_2026-07-09.parquet (frozen Finnhub pull; pool_parts/ = per-symbol fetch checkpoints, gitignored) → candidates.parquet (on-topic, deduped, gold-excluded) → teacher_haiku-5-5_zeroshot-low_s0.parquet (7.2) → train/val/test.parquet (7.4, frozen)
-│   └── live/                 # Phase 8 daily scrapes (empty)
+│   └── live/                 # Phase 8 (committed; Actions appends daily): news/YYYY-MM-DD.parquet (one file per UTC publish date, all fetched rows + flags + scores) → daily_market / ticker_daily / source_volume / prices.parquet; runs.csv = one line per run
 ├── notebooks/
 │   ├── 01_eda.ipynb          # Phase 1 EDA
 │   ├── 02_colab_grid.ipynb   # Phase 3 grid on Colab: clone → install → Drive-linked outputs → run_grid → sanity check → zip
@@ -66,13 +66,17 @@ finsent/
 │   ├── gold_errors.py        # Phase 6.4: blind error coding of on-topic gold-neutral headlines (make → user codes → score); codebook in data/gold/error_codebook.md
 │   ├── predict.py            # Phase 7.7: load_scorer() → headlines → label + probs (deployed student; local dir or HF Hub id); --check reproduces Colab gold preds
 │   ├── distill_eval.py       # Phase 7.6: student vs teacher vs baselines — gold Δ, fidelity, PB forgetting, CPU/API latency, cost → outputs/results_distill.csv, results_latency.csv
+│   ├── market.py             # Phase 8.1: NYSE sessions, news → trade_date (first close strictly after publish time), yfinance Open/Close
+│   ├── pipeline.py           # Phase 8.2: run (daily) / backfill / aggregate — fetch → flags → score on-topic → day partitions → aggregates → prices → runs.csv
 │   └── silver.py             # Phase 7.1/7.4: fetch Jul–Sep pool (resumable per symbol) → build on-topic candidates, excluding anything in the October gold pool → split teacher labels 90/5/5
-├── app/                      # Phase 8 Streamlit (empty)
+├── app/                      # Phase 8 Streamlit (to write)
+├── tests/                    # pytest: test_market.py (alignment edge cases), test_pipeline.py (idempotency, dedupe, volume alerts)
+├── .github/workflows/daily.yml  # Phase 8.4: daily 22:00 UTC → pipeline run → commit data/live
 ├── outputs/                  # results_*.csv, preds/, runs/ (gitignored)
 └── models/                   # saved weights (gitignored)
 ```
 
-Still to be written: `market.py` + `pipeline.py` (P8), `.github/workflows/daily.yml` (P8).
+Still to be written: `app/streamlit_app.py` + `app/requirements.txt` (P8.5).
 
 ## 4. Environment and commands
 
@@ -108,6 +112,10 @@ uv run python -m finsent.distill_eval latency   # CPU ms/headline for each encod
 uv run python -m finsent.distill_eval           # Phase 7 report card (aggregate only)
 uv run python -m finsent.predict "headline" ...  # score headlines with the deployed student (models/ModernBERT-base_silver+pb_s1); --file/--column/--out for batches
 uv run python -m finsent.predict --check        # local CPU vs Colab gold predictions (no labels read)
+uv run pytest -q                              # market alignment + pipeline idempotency tests
+uv run python -m finsent.pipeline run       # daily job (Actions): refetch last 3 UTC days, ingest new rows, rebuild aggregates + prices
+uv run python -m finsent.pipeline backfill  # one-off (done): ingest both frozen pools + fetch 10-26 → yesterday (~25 min)
+uv run python -m finsent.pipeline aggregate # rebuild aggregates + prices from the store only
 uv run python -m finsent.gold check         # validate labeled.csv (gold_id ≤ 200; accepts neg/neu/pos, h/l); progress only until complete, then label × stratum + market_move tables
 ```
 
@@ -338,6 +346,16 @@ Paired bootstrap (A − B):
   - **Executed 2026-12-02**: `--check` re-scores the 200 gold headlines on the local CPU (fp32) — same prediction as Colab on **99.0%**; the 2 flips had Colab top-2 margins 0.022 / 0.043 (median margin 0.85) and max |Δprob| = 0.031 → fp16-inference noise on the T4, not a weight or mapping problem. Check now fails only on a flip with margin ≥ 0.1 or |Δprob| > 0.1. Real-weight latency 7.5–8.7 ms/headline at batch 32 (matches the architecture-only measurement).
   - **README / interview line**: "Distilled Claude Haiku into ModernBERT-base on 23k LLM-labeled 2026 headlines ($1.62 of API calls): on a hand-labeled, time-disjoint gold set the student scores macro-F1 0.62 vs the teacher's 0.61 (Δ +0.01, 95% CI ±0.08), at 16 ms per headline on a laptop CPU instead of 1.3 s per API call — and it inherits the teacher's labeling convention, including its tendency to over-call sentiment (silver labels agree with gold 66%)." 
 
+**Phase 8 — design (agreed with the user 2026-12-02).**
+
+- **Scope**: only the 30-symbol watchlist, only `mentions_symbol()` on-topic rows are scored (off-topic rows stored unscored, for volume monitoring). `market_news()` dropped: no history to backfill, no symbol, never validated on gold/silver. Model = HF `Frankjia2007/finsent-modernbert` **pinned to revision `7a11177`** (`model` column = repo@rev). `score = p_pos − p_neg`; the student over-calls sentiment, so the *level* is biased — Phase 9 should use changes / z / cross-section.
+- **Alignment** (`market.align_to_trading_day`): trade_date = first NYSE session whose **actual** `market_close` (UTC, from `pandas_market_calendars`) is strictly after the publish time — half-days (11-27, 12-24 close 13:00 ET), DST, weekends, holidays handled by construction; a hard-coded 16:00 ET would leak half-day 13:00–16:00 news into the closed session. Prices: adjusted Open + Close, full re-download each run (dividends rewrite history), only sessions already closed (an intraday 12-02 pull returned a wrong open).
+- **Store**: key `(id, symbol)` (unique in both pools, also by url); a headline tagged to several symbols is one row per symbol (on-topic is relative to the symbol) but scored once. Partitioned by UTC publish date → each daily commit touches ~4 × 100 KB files. Daily run refetches the last 3 days (late Finnhub items); later arrivals are lost. Flags: `market_move`; `in_gold` (all 300 sampled gold headlines incl. unlabeled 201–300 — **hidden from per-headline dashboard views until the blindness gate lifts**); `in_silver_train` (student saw it → in-sample score); `origin` (pool_silver / pool_gold / backfill / live); `fetched_utc` (live rows only → Phase 9 "as-available" check).
+- **Aggregates** (rebuilt from the full store each run): `daily_market` dedupes a headline within a trade_date; `sentiment` (all on-topic), **`sentiment_ex_mm`** (without price-echo headlines — Phase 9 primary, dashboard default), `sentiment_ew` (equal-weight across symbols; NVDA ≈ 10% of headlines), pos/neg share, `silver_train_share`, `sentiment_z` (vs the *previous* 30 trading days), `partial` (session not closed, or window starts before the data). `ticker_daily` per symbol (+ `_ex_mm`). `source_volume` per UTC day × source.
+- **Volume alert**: a complete UTC day < 0.5 × median of the same weekday over the previous 4 weeks, NYSE weekday holidays exempt (weekends run ~340 vs ~1,250 rows/day — a plain 28-day median flagged every weekend). On the full history it flags exactly 08-11 → 08-30, the known Yahoo gap.
+- **Schedule**: one run per day, every day, 22:00 UTC (after the close all year); GitHub Actions on CPU torch (Linux-only `[tool.uv.sources]` → pytorch-cpu index). Dashboard: Streamlit Community Cloud, `app/requirements.txt` without torch.
+- **8.3 backfill executed 2026-12-02**: 131,338 rows (silver pool 69,161 + gold pool 22,347 + fetched 10-26 → 12-01 39,830), 50,388 on-topic, 44,739 unique headlines scored at 8.2 ms each (M5 CPU), 108 trading days 07-01 → 12-02 (07-01 and 12-02 partial). On-topic `in_silver_train` share: Jul–Sep 0.88–0.90, Oct–Dec 0.002–0.007 (recurring templates) → a clean in-sample break at 10-01; Phase 9 must report an Oct-onward robustness check. All 300 gold headlines matched (488 rows). Volume grows: 987 (Jul) → 1,035 (Nov) → 1,261 (Dec) rows/day; Aug 456 with Yahoo at 57% (gap). market_move 6–10% of on-topic per month. On-topic positive share drifts 35% (Jul) → 26% (Nov) — not interpreted yet.
+
 ## 7. Known pitfalls
 
 - **FinBERT (`ProsusAI/finbert`) has two independent problems**:
@@ -353,6 +371,7 @@ Paired bootstrap (A − B):
 - **Server-side `fallbacks` deliberately left off** for Opus 5.5 benchmark runs: a refused request would be answered by a different model but scored under Opus's name. Refusals show up as parse failures instead (0 so far). Reconsider for the Phase 8 production pipeline.
 - **Finnhub `company-news` silently truncates to the ~250 most recent items per request**: AAPL 2026-10-01→10-25 returned only 246 items, all from 10-19 onward. `news.py` therefore requests one day at a time (~35–40 AAPL headlines/day) and warns if a day hits the cap. The plan's original one-request-per-symbol `fetch_watchlist` would have sampled the gold set from the last week only. A full watchlist × 25 days = 750 requests ≈ 14 min at the free tier's 60/min. The token goes in the `X-Finnhub-Token` header, not the query string, so it never appears in `HTTPError` messages / CI logs.
 - Company-news results include many headlines barely about the symbol (ETF roundups, "Dow futures fall…", personal-finance pieces) — handled by stratification (§6). `mentions_symbol()`: 1–2-letter tickers (V, MA, KO, BA, HD, PG) only count as "(V)" / "$V" / ":V"; names never match when followed by a hyphen ("Meta-analysis"), which also misses "Apple-backed"; "Chase" and "Musk" deliberately excluded. NVDA runs ~200 headlines/day, close to the per-request cap — watch for `[warn]` lines in fetch output.
+- **NVDA hits Finnhub's per-request cap most weekdays from November** (14 of the Nov 09 → Dec 01 weekdays, vs 2 days in Jul–Sep): the lost items are the first ~2–3 UTC hours of the day (= previous evening's post-close news, ~5–10% of NVDA's day). Not recoverable — `from`/`to` are dates. Listed per run in `runs.csv` `truncated`; the user decided not to keep a separate table.
 - Remote is `git@github.com:FrankJia2007/finsent.git` (the username's capitalization changed; the old lowercase URL still works but warns on every push).
 
 ## 8. To-do
@@ -373,7 +392,7 @@ Paired bootstrap (A − B):
 **Next**
 1. ~~Phase 5~~ done: `collection.py` (final table) and `error_analysis.py` (errors vs agreement, hard core, manual categories) — findings in §6
 2. ~~**Phase 7**~~ done (7.1–7.7, §6), incl. HF Hub upload (2026-12-02): public repo `Frankjia2007/finsent-modernbert` = `models/ModernBERT-base_silver+pb_s1` minus `training_args.bin` (a pickle, not needed for inference), with a model card (`README.md`, kept in the local model dir too). Verified from a fresh cache: `predict --check --model Frankjia2007/finsent-modernbert` → identical to the local run; `transformers.pipeline` returns the label names. License **CC BY-NC-SA 3.0** (inherited conservatively from Financial PhraseBank; ModernBERT itself is Apache-2.0). The card quotes **seed-1** numbers (gold on-topic 0.634 [0.535, 0.718], PB 50agree 0.858, silver agreement 81.9%) next to the 3-seed mean 0.618 — seed 1 was fixed as the saved seed before any results, not picked on gold. Phase 10 may extend the card. In parallel (user): 93-headline error coding; ~12-08 intra-annotator relabel — gold results stay aggregate-only until both are done
-3. **Phase 8** ← next, following `FinSent Phase 8-10 流水线与收尾.md`. Carry-overs already decided: score only `mentions_symbol()` on-topic rows; drop/flag `is_market_move()` for Phase 9; monitor per-source daily volume (Finnhub's August Yahoo gap, §6); re-measure latency on the Actions runner
+3. **Phase 8** ← in progress (8.1–8.3 done, 8.4 workflow written, 8.5 app next), following `FinSent Phase 8-10 流水线与收尾.md`. Carry-overs already decided: score only `mentions_symbol()` on-topic rows; drop/flag `is_market_move()` for Phase 9; monitor per-source daily volume (Finnhub's August Yahoo gap, §6); re-measure latency on the Actions runner
 4. ~~**Phase 6**~~ (done except the two user tasks above), following the companion note `FinSent Phase 6-7 领域漂移与蒸馏.md` (sections 6.1–6.4): ~~6.0 labeling guide~~ → ~~6.1 Finnhub key~~ → ~~6.2 `news.py`~~ (plan's code + per-day requests, header token, `.env` via `PROJECT_ROOT`) → ~~**6.3a** κ self-test~~ passed, κ = 0.906 (§6; 1 near-duplicate of a guide example excluded from the sample) → **6.3b** `gold fetch` + `gold sample` (stratified, §6) → ~~user labels `labeled.csv`~~ (200/200, `gold_id` 1–200) → commit and freeze → **6.4** `predict.py` scorer, every model on the gold set; report full / `conf=high` / with and without `market_move`; pick the Phase 7 teacher → one week later: relabel 50 for intra-annotator κ. **Gap the plan does not cover:** the Phase 3 grid did not use `--save_model` and `run_grid` deleted the checkpoints, so ModernBERT and DeBERTa (50agree) must be retrained on Colab with `--save_model` before 6.4; TF-IDF is refit (deterministic); LLMs and FinBERT zero-shot need no training. Phase 7 notes in the plan predate Phase 4 results: use zero-shot (few-shot did not help) and Haiku 5.5 prices (10× below Haiku 4.5).
 5. Optional: a convention-explicit prompt for Haiku, tuned on **val** only, to see if its positive-undercall bias is fixable cheaply (not for the Phase 7 teacher — see §6)
 

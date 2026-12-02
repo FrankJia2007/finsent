@@ -41,3 +41,13 @@ dev = [
     "jupyter>=1.1.1",
     "pytest>=9.2.0",
 ]
+
+# Phase 8: GitHub Actions (ubuntu) only needs CPU inference — the default Linux torch wheel pulls
+# several GB of CUDA libraries. macOS keeps the default wheel; Colab installs with --no-deps.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
