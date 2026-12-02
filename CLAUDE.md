@@ -27,8 +27,9 @@ Primary metric: **macro-F1**, not accuracy. See §6 — neutral is 59.4% of the 
 - [x] **Phase 4** LLM zero/few-shot — Haiku 5.5 (zero/few-shot, effort low/medium) + Opus 5.5 zero-shot, flip-rate tests, analyzed in §6
 - [x] **Phase 5** benchmark aggregation + error analysis — `collection.py` final table, `error_analysis.py` (errors vs annotator agreement, hard core), findings in §6
 - [x] **Phase 6** gold set / domain shift — 6.0 labeling guide v2, 6.1 Finnhub key, 6.2 `news.py` done; 6.3a κ self-test **passed** (κ = 0.906, §6); 6.3b stratified sample via `gold.py` (§6); gold set = `gold_id` 1–200 labeled and frozen (`3274c66`); **6.4 scored** (all models, §6): every model drops 0.23–0.32, ranking collapses. Still open, running alongside Phase 7: blind error coding (`gold_errors.py`, codebook committed `22c444b` before coding; user codes 93 headlines), intra-annotator κ ~2026-12-08
-- [ ] **Phase 7** distillation ← **current position** — plan agreed 2026-12-01 (§6 "Phase 7 — design"); 7.1 done (23,064 on-topic candidates); 7.2 done (Haiku, $1.62, 0 failures); 7.4 split done; 7.5 Colab grid done (deployed = silver+pb); **7.6 done: student 0.618 ≈ teacher 0.610 at 16 ms on CPU** (§6); next 7.7 `predict.py`
-- [ ] Phase 8 daily pipeline + dashboard · Phase 9 signal analysis · Phase 10 README/résumé
+- [x] **Phase 7** distillation — 23,064 Haiku silver labels ($1.62) → ModernBERT student (silver+pb): **gold 0.618 ≈ teacher 0.610 at 16 ms/headline on CPU** (§6); `predict.py` reproduces the Colab predictions locally. Only the optional HF Hub upload is left (needed by Phase 8 anyway, see §8)
+- [ ] **Phase 8** daily pipeline + dashboard ← **next**
+- [ ] Phase 9 signal analysis · Phase 10 README/résumé
 
 ## 3. Layout
 
@@ -63,6 +64,7 @@ finsent/
 │   ├── gold.py               # Phase 6.3b: fetch pool → stratified sample → check labels (read_labels() for 6.4)
 │   ├── gold_eval.py          # Phase 6.4: gold report card — on-topic / −market_move / conf=high / off-topic / weighted, drop vs PhraseBank, paired Δ → outputs/results_gold.csv
 │   ├── gold_errors.py        # Phase 6.4: blind error coding of on-topic gold-neutral headlines (make → user codes → score); codebook in data/gold/error_codebook.md
+│   ├── predict.py            # Phase 7.7: load_scorer() → headlines → label + probs (deployed student; local dir or HF Hub id); --check reproduces Colab gold preds
 │   ├── distill_eval.py       # Phase 7.6: student vs teacher vs baselines — gold Δ, fidelity, PB forgetting, CPU/API latency, cost → outputs/results_distill.csv, results_latency.csv
 │   └── silver.py             # Phase 7.1/7.4: fetch Jul–Sep pool (resumable per symbol) → build on-topic candidates, excluding anything in the October gold pool → split teacher labels 90/5/5
 ├── app/                      # Phase 8 Streamlit (empty)
@@ -70,7 +72,7 @@ finsent/
 └── models/                   # saved weights (gitignored)
 ```
 
-Still to be written: `predict.py` (P7/P8 student scorer — Phase 6 scores in-process instead, see §6), `market.py` + `pipeline.py` (P8), `.github/workflows/daily.yml` (P8).
+Still to be written: `market.py` + `pipeline.py` (P8), `.github/workflows/daily.yml` (P8).
 
 ## 4. Environment and commands
 
@@ -104,6 +106,8 @@ uv run python -m finsent.llm_classify --silver [--limit 100]   # teacher labels 
 uv run python -m finsent.silver split       # teacher labels → data/silver/train/val/test.parquet (refuses to overwrite)
 uv run python -m finsent.distill_eval latency   # CPU ms/headline for each encoder architecture + 20 timed Haiku calls (≈ $0.0014)
 uv run python -m finsent.distill_eval           # Phase 7 report card (aggregate only)
+uv run python -m finsent.predict "headline" ...  # score headlines with the deployed student (models/ModernBERT-base_silver+pb_s1); --file/--column/--out for batches
+uv run python -m finsent.predict --check        # local CPU vs Colab gold predictions (no labels read)
 uv run python -m finsent.gold check         # validate labeled.csv (gold_id ≤ 200; accepts neg/neu/pos, h/l); progress only until complete, then label × stratum + market_move tables
 ```
 
@@ -330,7 +334,9 @@ Paired bootstrap (A − B):
 - **Adding PhraseBank costs nothing on gold and prevents forgetting**: on PhraseBank test=50agree, silver-only − PB-only = **−0.079 [−0.109, −0.049]** (significant forgetting / convention drift), silver+pb − PB-only = +0.012 [−0.008, +0.032] (none). On gold the two silver configs tie (0.618 vs 0.620). The pre-registered rule (silver val) picked silver+pb independently of this.
 - Off-topic (gold_eval): silver 0.644 / silver+pb 0.577; weighted 0.610 / 0.558 — both rough reads (n = 66), Phase 8 filters off-topic anyway.
 - **Companion-note checkpoint table, answered**: FinBERT off-the-shelf 0.529 / 67% agreement / 12 ms / ≈0; LLM teacher 0.610 / 100% / 1.25 s / $0.70 per 10k; ModernBERT student 0.618 / 78% (gold), 82% (silver test) / 16 ms / ≈0.
-- **7.7** `predict.py`: `load_scorer(dir)` → callable on a list of headlines → labels + probs; reused by Phase 8. HF Hub upload optional.
+- **7.7** `predict.py`: `load_scorer(model)` → callable on a list of headlines → `label / pred / p_neg / p_neu / p_pos`; `model` = local dir (default `models/ModernBERT-base_silver+pb_s1`, downloaded from Drive) or an HF Hub repo id (Phase 8 on GitHub Actions). Label order mapped through `config.id2label` (saved config is negative/neutral/positive = ours). Scores headlines only — the caller must filter on-topic with `mentions_symbol()`.
+  - **Executed 2026-12-02**: `--check` re-scores the 200 gold headlines on the local CPU (fp32) — same prediction as Colab on **99.0%**; the 2 flips had Colab top-2 margins 0.022 / 0.043 (median margin 0.85) and max |Δprob| = 0.031 → fp16-inference noise on the T4, not a weight or mapping problem. Check now fails only on a flip with margin ≥ 0.1 or |Δprob| > 0.1. Real-weight latency 7.5–8.7 ms/headline at batch 32 (matches the architecture-only measurement).
+  - **README / interview line**: "Distilled Claude Haiku into ModernBERT-base on 23k LLM-labeled 2026 headlines ($1.62 of API calls): on a hand-labeled, time-disjoint gold set the student scores macro-F1 0.62 vs the teacher's 0.61 (Δ +0.01, 95% CI ±0.08), at 16 ms per headline on a laptop CPU instead of 1.3 s per API call — and it inherits the teacher's labeling convention, including its tendency to over-call sentiment (silver labels agree with gold 66%)." 
 
 ## 7. Known pitfalls
 
@@ -366,9 +372,10 @@ Paired bootstrap (A − B):
 
 **Next**
 1. ~~Phase 5~~ done: `collection.py` (final table) and `error_analysis.py` (errors vs agreement, hard core, manual categories) — findings in §6
-2. **Phase 7** ← current: steps 7.1–7.7 in §6 "Phase 7 — design". Done: 7.1 (fetch + build), 7.2 (teacher labels), 7.4 (split) — §6. 7.5 (Colab grid), 7.6 (`distill_eval.py`) — §6. Next: 7.7 `predict.py` — needs the deployed weights downloaded from Drive `finsent_outputs/models_p7/ModernBERT-base_silver+pb_s1/` into `models/`; optional HF Hub upload. In parallel (user): 93-headline error coding; ~12-08 intra-annotator relabel
-3. ~~**Phase 6**~~ (done except the two user tasks above), following the companion note `FinSent Phase 6-7 领域漂移与蒸馏.md` (sections 6.1–6.4): ~~6.0 labeling guide~~ → ~~6.1 Finnhub key~~ → ~~6.2 `news.py`~~ (plan's code + per-day requests, header token, `.env` via `PROJECT_ROOT`) → ~~**6.3a** κ self-test~~ passed, κ = 0.906 (§6; 1 near-duplicate of a guide example excluded from the sample) → **6.3b** `gold fetch` + `gold sample` (stratified, §6) → ~~user labels `labeled.csv`~~ (200/200, `gold_id` 1–200) → commit and freeze → **6.4** `predict.py` scorer, every model on the gold set; report full / `conf=high` / with and without `market_move`; pick the Phase 7 teacher → one week later: relabel 50 for intra-annotator κ. **Gap the plan does not cover:** the Phase 3 grid did not use `--save_model` and `run_grid` deleted the checkpoints, so ModernBERT and DeBERTa (50agree) must be retrained on Colab with `--save_model` before 6.4; TF-IDF is refit (deterministic); LLMs and FinBERT zero-shot need no training. Phase 7 notes in the plan predate Phase 4 results: use zero-shot (few-shot did not help) and Haiku 5.5 prices (10× below Haiku 4.5).
-4. Optional: a convention-explicit prompt for Haiku, tuned on **val** only, to see if its positive-undercall bias is fixable cheaply (not for the Phase 7 teacher — see §6)
+2. ~~**Phase 7**~~ done (7.1–7.7, §6). Open: **HF Hub upload** of `models/ModernBERT-base_silver+pb_s1` (600 MB; too big for git) — Phase 8 on GitHub Actions needs the weights from somewhere; needs the user's HF account/token and a public/private decision; model card belongs to Phase 10. In parallel (user): 93-headline error coding; ~12-08 intra-annotator relabel — gold results stay aggregate-only until both are done
+3. **Phase 8** ← next, following `FinSent Phase 8-10 流水线与收尾.md`. Carry-overs already decided: score only `mentions_symbol()` on-topic rows; drop/flag `is_market_move()` for Phase 9; monitor per-source daily volume (Finnhub's August Yahoo gap, §6); re-measure latency on the Actions runner
+4. ~~**Phase 6**~~ (done except the two user tasks above), following the companion note `FinSent Phase 6-7 领域漂移与蒸馏.md` (sections 6.1–6.4): ~~6.0 labeling guide~~ → ~~6.1 Finnhub key~~ → ~~6.2 `news.py`~~ (plan's code + per-day requests, header token, `.env` via `PROJECT_ROOT`) → ~~**6.3a** κ self-test~~ passed, κ = 0.906 (§6; 1 near-duplicate of a guide example excluded from the sample) → **6.3b** `gold fetch` + `gold sample` (stratified, §6) → ~~user labels `labeled.csv`~~ (200/200, `gold_id` 1–200) → commit and freeze → **6.4** `predict.py` scorer, every model on the gold set; report full / `conf=high` / with and without `market_move`; pick the Phase 7 teacher → one week later: relabel 50 for intra-annotator κ. **Gap the plan does not cover:** the Phase 3 grid did not use `--save_model` and `run_grid` deleted the checkpoints, so ModernBERT and DeBERTa (50agree) must be retrained on Colab with `--save_model` before 6.4; TF-IDF is refit (deterministic); LLMs and FinBERT zero-shot need no training. Phase 7 notes in the plan predate Phase 4 results: use zero-shot (few-shot did not help) and Haiku 5.5 prices (10× below Haiku 4.5).
+5. Optional: a convention-explicit prompt for Haiku, tuned on **val** only, to see if its positive-undercall bias is fixable cheaply (not for the Phase 7 teacher — see §6)
 
 ## 9. Companion notes
 
