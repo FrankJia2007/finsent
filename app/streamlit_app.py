@@ -93,10 +93,9 @@ st.caption(f"30 large-cap US stocks · {label.lower()} · trading days {d['trade
 
 done = d[~d["partial"]]
 last, before = done.iloc[-1], done.iloc[-2]
-k1, k2, k3, k4 = st.columns(4)
+k1, k3, k4 = st.columns(3)
 k1.metric(f"Sentiment · {last['trade_date']:%a %b %d}", f"{last['value']:+.3f}",
           f"{last['value'] - before['value']:+.3f} vs previous day", delta_color="off")
-k2.metric("Headlines that day", f"{int(last[n_col]):,}")
 k3.metric("z-score vs previous 30 days", f"{last['z']:+.2f}" if pd.notna(last["z"]) else "—")
 k4.metric("Positive / negative share" + (" (all on-topic)" if measure != "sentiment" else ""),
           f"{last['pos_share']:.0%} / {last['neg_share']:.0%}",
@@ -120,9 +119,9 @@ fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.55, 0.45],
 colors = np.where(d["dev"] >= 0, POS, NEG)
 opac = np.where(d["partial"], 0.35, 1.0)
 fig.add_bar(x=d["trade_date"], y=d["dev"], marker=dict(color=colors, opacity=opac, cornerradius=4),
-            customdata=np.stack([d["value"], d[n_col].fillna(0), d["z"]], axis=1),
-            hovertemplate="%{x|%a %b %d}<br>vs 30-day average %{y:+.3f} (z %{customdata[2]:+.2f})"
-                          "<br>sentiment %{customdata[0]:+.3f}<br>%{customdata[1]:,.0f} headlines<extra></extra>",
+            customdata=np.stack([d["value"], d["z"]], axis=1),
+            hovertemplate="%{x|%a %b %d}<br>vs 30-day average %{y:+.3f} (z %{customdata[1]:+.2f})"
+                          "<br>sentiment %{customdata[0]:+.3f}<extra></extra>",
             name="Sentiment", row=1, col=1)
 p = prices[prices["symbol"] == etf].set_index("date")["close"]
 p = p[(p.index >= d["trade_date"].min()) & (p.index <= d["trade_date"].max())]
@@ -194,12 +193,13 @@ left.markdown("**Most positive**")
 left.dataframe(h.nlargest(8, "score")[show], hide_index=True, column_config=cfg, width="stretch")
 right.markdown("**Most negative**")
 right.dataframe(h.nsmallest(8, "score")[show], hide_index=True, column_config=cfg, width="stretch")
-note = f"{len(h):,} headlines that day"
+notes = []
 if measure == "sentiment_ex_mm":
-    note += " (price-move headlines excluded, matching the selected measure)"
+    notes.append("Price-move headlines excluded, matching the selected measure")
 if n_hidden:
-    note += f" · {n_hidden} withheld: part of the hand-labeled evaluation set, hidden while its blind review is open"
-st.caption(note)
+    notes.append(f"{n_hidden} withheld: part of the hand-labeled evaluation set, hidden while its blind review is open")
+if notes:
+    st.caption(" · ".join(notes))
 
 # ---------- 数据健康 ----------
 st.subheader("Data health")
