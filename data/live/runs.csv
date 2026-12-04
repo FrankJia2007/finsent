@@ -3,3 +3,4 @@ run_utc,mode,fetch_start,fetch_end,n_fetched,n_new,n_new_on_topic,n_scored,ms_pe
 2026-12-02 15:21:14,aggregate,,,0,0,0,0,,Frankjia2007/finsent-modernbert@7a11177,,,True,131338,2026-12-02
 2026-12-02 15:31:19,run,2026-11-29,2026-12-02,3342,445,196,177,58.57,Frankjia2007/finsent-modernbert@7a11177,NVDA 2026-11-30;NVDA 2026-12-01,,True,131783,2026-12-02
 2026-12-03 21:21:38,run,2026-11-30,2026-12-03,4688,1746,721,669,65.79,Frankjia2007/finsent-modernbert@7a11177,NVDA 2026-11-30;NVDA 2026-12-01,,True,133529,2026-12-03
+2026-12-04 10:56:00,run,2026-12-01,2026-12-04,3791,343,139,124,53.53,Frankjia2007/finsent-modernbert@7a11177,NVDA 2026-12-01,,False,133872,2026-12-04
